@@ -8,6 +8,7 @@ local RunService = game:GetService("RunService")
 local Util = require(script.Parent.Util)
 local Arms = require(script.Parent.Arms)
 local Stations = require(script.Parent.Stations)
+local Held = require(script.Parent.Held)
 
 type Job = Util.Job
 type Visual = Util.Visual
@@ -187,6 +188,60 @@ function Gestures.fetch(job: Job, productId: string, station: string?): (Visual?
 	return copy, src, release
 end
 
+-- V1.3 : part de l'article DÉJÀ EN MAIN (choisi en vitrine), amené à deux mains devant soi.
+-- Si l'action est annulée avant `done()`, l'article revient dans la main (le serveur considère
+-- toujours que le joueur le tient). Repli : prise en vitrine (`fetch`) si rien n'est tenu.
+-- Renvoie (visuel, source, relâcher, terminé) ; appeler `done()` dès que l'article a changé de forme
+-- (rendu en vitrine, emballé…).
+function Gestures.fromHand(job: Job, productId: string): (Visual?, Stations.Source?, (() -> ())?, () -> ())
+	local v, src = Held.take(productId)
+	if not v then
+		local fv, fsrc, frelease = Gestures.fetch(job, productId, nil)
+		return fv, fsrc, frelease, function() end
+	end
+	local visual = v :: Visual
+	local source = src :: Stations.Source?
+	local finished = false
+	job:add(function()
+		if finished or not visual.model.Parent then
+			return
+		end
+		-- annulé : l'article retourne dans la main
+		Held.add(productId, visual, source)
+	end)
+	-- Taille « tenu à deux mains » (un peu plus grande que dans une seule main)
+	local factor = Util.fitFactor(visual, Util.HAND_MAX_DIM, 0.45)
+	Held.setTucked(true)
+	Arms.setTarget("Right", "action", function()
+		return Util.getCenter(visual).Position + Gestures.camDir(Vector3.new(0.12, -0.05, 0.05))
+	end)
+	if
+		not Gestures.fly(job, visual, function()
+			return Gestures.camYawCF(Gestures.HOLD_LOCAL)
+		end, 0.35, 0.08, Util.easeOutCubic, visual.model:GetScale() * factor)
+	then
+		return nil, nil, nil, function() end
+	end
+	local release = Gestures.holdTwoHands(job, visual)
+	return visual, source, release, function()
+		finished = true
+	end
+end
+
+-- Geste de « non » : main levée, index qui balance de gauche à droite.
+function Gestures.shakeNo(job: Job, duration: number?)
+	local t0 = os.clock()
+	Arms.setTarget("Left", "action", function()
+		local t = os.clock() - t0
+		local sway = math.sin(t * 16) * 0.14
+		local p = Gestures.camCF(Vector3.new(-0.35 + sway, -0.35, -1.45)).Position
+		local fingers = Gestures.camDir(Vector3.new(sway * 2, 1, -0.1))
+		return Arms.grip(p, fingers, Gestures.camDir(Vector3.new(0, 0, -1)))
+	end)
+	job:wait(duration or 0.7)
+	Arms.setTarget("Left", "action", nil)
+end
+
 -- Remet un produit dans sa vitrine : vol + réapparition de l'exemplaire, copie détruite.
 function Gestures.giveBack(job: Job, v: Visual, src: Stations.Source?)
 	if not src then
@@ -215,7 +270,7 @@ end
 function Gestures.awaitResult(job: Job): boolean
 	local closedSince: number? = nil
 	job:waitUntil(function()
-		if job.data.result ~= nil then
+		if job.data.result ~= nil or job.data.cancelled == true then
 			return true
 		end
 		local open = Util.miniGameGuiOpen()

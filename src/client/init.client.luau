@@ -1,5 +1,5 @@
 --!strict
--- Client de L'Epi Se Rit (V1.1) : construit l'interface et la relie au contrat réseau (src/shared/Net.luau).
+-- Client de L'Epi Se Rit (V1.3) : construit l'interface et la relie au contrat réseau (src/shared/Net.luau).
 -- Le client affiche l'état reçu du serveur et envoie des demandes ; il ne décide jamais d'un résultat.
 
 local ContextActionService = game:GetService("ContextActionService")
@@ -60,6 +60,13 @@ local ctx = {
 	sendMiniGameResult = function(token: string, value: any)
 		if value == nil then
 			miniGameResult:FireServer(token)
+			-- Fenêtre fermée sans résultat : le module Animation libère le joueur et la caméra.
+			local anim = script:FindFirstChild("Animation")
+			if anim then
+				pcall(function()
+					(require(anim :: any) :: any).MiniGameClosed(nil)
+				end)
+			end
 		else
 			miniGameResult:FireServer(token, value)
 		end
@@ -110,7 +117,7 @@ ContextActionService:BindAction("EpiToggleTablet", function(_: string, inputStat
 end, false, Enum.KeyCode.T, Enum.KeyCode.ButtonY)
 
 -- Première personne : la souris est verrouillée, donc les boutons du HUD ont aussi des touches.
--- O = ouvrir la boutique, N = journée suivante, B = voir le bilan ; X à la manette = action principale.
+-- O = ouvrir la boutique (ou rouvrir après la pause de midi), N = journée suivante, B = voir le bilan ; X à la manette = action principale.
 local function phase(): string
 	return if type(state) == "table" and type(state.phase) == "string" then state.phase else ""
 end
@@ -119,8 +126,8 @@ local function mainAction(): boolean
 		return false -- une fenêtre est ouverte : elle gère ses propres touches
 	end
 	local p = phase()
-	if p == "Preparation" then
-		ctx.request("StartDay")
+	if p == "Preparation" or p == "Pause" then
+		ctx.request("StartDay") -- en pause : rouvre pour la plage de l'après-midi
 		return true
 	elseif p == "Bilan" then
 		ctx.request("NextDay")
@@ -129,7 +136,7 @@ local function mainAction(): boolean
 	return false
 end
 ContextActionService:BindAction("EpiHudOpen", function(_: string, inputState: Enum.UserInputState, _: InputObject)
-	if inputState == Enum.UserInputState.Begin and phase() == "Preparation" and mainAction() then
+	if inputState == Enum.UserInputState.Begin and (phase() == "Preparation" or phase() == "Pause") and mainAction() then
 		return Enum.ContextActionResult.Sink
 	end
 	return Enum.ContextActionResult.Pass

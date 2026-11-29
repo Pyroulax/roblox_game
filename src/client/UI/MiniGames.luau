@@ -2,9 +2,13 @@
 -- Mini-jeux de service (MiniGameStart -> MiniGameResult(token, value)).
 --   slice : jauge à curseur aller-retour, précision 0..1 envoyée ;
 --   weigh : cadran de balance 0..ScaleMaxFactor × cible, grammes envoyés ;
---   pay   : écran de TPE, envoie true.
+--   pay   : écran de TPE, envoie true ;
+--   pick  : bandeau « Choisis : <produit> » ; le joueur clique/touche un article 3D de la vitrine (Picker),
+--           envoie le productId cliqué (seulement parmi payload.options). Gros plan caméra : module Animation.
 -- « Annuler » envoie nil. Le client ne fait que mesurer et transmettre : le serveur valide et décide.
 -- Arrêt : bouton, clic/toucher sur la jauge, Espace / Entrée, bouton A de la manette (B = annuler).
+-- Pick : ◀ ▶ (flèches, croix directionnelle, L1/R1) pour parcourir, Entrée / Espace / A pour prendre,
+-- Échap / B / Annuler pour annuler (ouvrir le menu Roblox annule aussi).
 
 local ContextActionService = game:GetService("ContextActionService")
 local RunService = game:GetService("RunService")
@@ -17,10 +21,14 @@ local Products = require(Shared:WaitForChild("Config"):WaitForChild("Products") 
 local GameConfig = require(Shared:WaitForChild("Config"):WaitForChild("GameConfig") :: ModuleScript)
 
 local Theme = require(script.Parent.Theme)
+local Picker = require(script.Parent.Picker)
 local C = Theme.Colors
+
+local GuiService = game:GetService("GuiService")
 
 local ACTION_STOP = "EpiMiniGameStop"
 local ACTION_CANCEL = "EpiMiniGameCancel"
+local ACTION_CYCLE = "EpiMiniGameCycle"
 local FEEDBACK_SECONDS = 0.8
 
 export type MiniGames = {
@@ -150,14 +158,22 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 	local stageContent: Instance? = nil
 	local position = 0 -- position du curseur / de l'aiguille, 0..1
 	local maxWeight = 0
+	local picker = Picker.new()
+	local menuConn: RBXScriptConnection? = nil
 
 	local function unbind()
 		if renderConn then
 			renderConn:Disconnect()
 			renderConn = nil
 		end
+		if menuConn then
+			menuConn:Disconnect()
+			menuConn = nil
+		end
+		picker.stop()
 		ContextActionService:UnbindAction(ACTION_STOP)
 		ContextActionService:UnbindAction(ACTION_CANCEL)
+		ContextActionService:UnbindAction(ACTION_CYCLE)
 	end
 
 	local function close()
@@ -189,6 +205,9 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			feedback.Text = string.format("Précision : %d %%", math.floor((value :: number) * 100 + 0.5))
 		elseif cur.kind == "weigh" then
 			feedback.Text = "Pesé : " .. Format.Quantity("kg", value :: number)
+		elseif cur.kind == "pick" then
+			local p = Products.Get(tostring(value))
+			feedback.Text = "Article pris : " .. (if p then p.name else tostring(value))
 		else
 			feedback.Text = "Paiement envoyé"
 		end
@@ -211,7 +230,37 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			finish(math.floor(position * maxWeight + 0.5))
 		elseif cur.kind == "pay" then
 			finish(true)
+		elseif cur.kind == "pick" then
+			picker.confirm() -- prend l'article en surbrillance, s'il y en a un
 		end
+	end
+
+	local function onCycleAction(_: string, state: Enum.UserInputState, input: InputObject): Enum.ContextActionResult
+		if state == Enum.UserInputState.Begin then
+			local k = input.KeyCode
+			local left = k == Enum.KeyCode.Left or k == Enum.KeyCode.DPadLeft or k == Enum.KeyCode.ButtonL1
+			picker.cycle(if left then -1 else 1)
+		end
+		return Enum.ContextActionResult.Sink
+	end
+
+	-- Options du pick : payload.options (ids en stock de la vitrine) ; à défaut, les produits de la station.
+	local function pickOptions(payload: any): { string }
+		local out: { string } = {}
+		if type(payload.options) == "table" then
+			for _, id in payload.options do
+				if type(id) == "string" and Products.Get(id) then
+					table.insert(out, id)
+				end
+			end
+			return out
+		end
+		for _, p in Products.List do
+			if (p :: any).display == payload.station then
+				table.insert(out, p.id)
+			end
+		end
+		return out
 	end
 
 	local function cancel()
@@ -425,7 +474,7 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			return
 		end
 		local kind = payload.kind
-		if kind ~= "slice" and kind ~= "weigh" and kind ~= "pay" then
+		if kind ~= "slice" and kind ~= "weigh" and kind ~= "pay" and kind ~= "pick" then
 			return
 		end
 		-- Un nouveau mini-jeu remplace l'éventuel précédent (sans envoi : le serveur a émis un nouveau jeton).
@@ -449,7 +498,47 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 		local setPosition: ((number) -> ())? = nil
 		local speed = 0
 
-		if kind == "slice" then
+		-- Le pick n'a qu'un bouton Annuler (pleine largeur) ; les autres jeux ont Arrêter + Annuler.
+		primaryBtn.Visible = kind ~= "pick"
+		card.Active = true -- un clic sur le bandeau ne doit pas choisir l'article caché derrière
+		cancelBtn.Size = if kind == "pick" then UDim2.new(1, 0, 1, 0) else UDim2.new(0.38, -4, 1, 0)
+
+		if kind == "pick" then
+			title.Text = "Choisis : " .. (if type(productName) == "string" then productName else "l'article demandé")
+			local last = UserInputService:GetLastInputType()
+			if last.Name:find("Gamepad") then
+				instruction.Text = "◀ ▶ pour parcourir la vitrine, A pour prendre l'article."
+			elseif last == Enum.UserInputType.Touch then
+				instruction.Text = "Touche l'article dans la vitrine."
+			else
+				instruction.Text = "Clique sur l'article dans la vitrine (ou ◀ ▶ puis Entrée)."
+			end
+			cancelHint = if last.Name:find("Gamepad") then " (B)" elseif last == Enum.UserInputType.Touch then "" else " (Échap)"
+			local options = pickOptions(payload)
+			picker.start(options, function(productId: string)
+				if session == cur and not cur.finished and table.find(options, productId) then
+					finish(productId)
+				end
+			end)
+			-- Échap ouvre le menu Roblox : on annule le choix dans ce cas.
+			menuConn = GuiService.MenuOpened:Connect(function()
+				if session == cur and not cur.finished then
+					finish(nil)
+				end
+			end)
+			ContextActionService:BindActionAtPriority(
+				ACTION_CYCLE,
+				onCycleAction,
+				false,
+				Enum.ContextActionPriority.High.Value,
+				Enum.KeyCode.Left,
+				Enum.KeyCode.Right,
+				Enum.KeyCode.DPadLeft,
+				Enum.KeyCode.DPadRight,
+				Enum.KeyCode.ButtonL1,
+				Enum.KeyCode.ButtonR1
+			)
+		elseif kind == "slice" then
 			title.Text = "Trancheuse" .. nameSuffix
 			instruction.Text = "Arrête le curseur dans la zone verte."
 			primaryBtn.Text = "Arrêter" .. stopHint
@@ -488,7 +577,8 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			onCancelAction,
 			false,
 			Enum.ContextActionPriority.High.Value,
-			Enum.KeyCode.ButtonB
+			Enum.KeyCode.ButtonB,
+			Enum.KeyCode.Escape
 		)
 
 		local setter = setPosition

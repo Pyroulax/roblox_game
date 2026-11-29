@@ -621,10 +621,25 @@ end
 local function fallbackProduct(productId: string): Instance
 	local product = Products.Get(productId)
 	local color = Util.productColor(productId)
-	if product and product.category == "Tapenade" then
+	if product and product.category == "Cave" then
+		-- bouteille : corps + goulot
+		local model = Instance.new("Model")
+		local body = Util.part(Vector3.new(0.9, 0.32, 0.32), color, { Shape = Enum.PartType.Cylinder, Name = "Corps" })
+		body.CFrame = CFrame.Angles(0, 0, math.pi / 2)
+		body.Parent = model
+		local neck = Util.part(Vector3.new(0.35, 0.12, 0.12), color, { Shape = Enum.PartType.Cylinder, Name = "Goulot" })
+		neck.CFrame = CFrame.new(0, 0.6, 0) * CFrame.Angles(0, 0, math.pi / 2)
+		neck.Parent = model
+		model.PrimaryPart = body
+		return model
+	elseif product and product.category == "Epicerie" and product.unit == "piece" and productId ~= "panettone" then
 		local jar = Util.part(Vector3.new(0.7, 0.55, 0.55), color, { Shape = Enum.PartType.Cylinder })
 		jar.CFrame = CFrame.Angles(0, 0, math.pi / 2)
 		return jar
+	elseif productId == "panettone" then
+		local dome = Util.part(Vector3.new(0.75, 0.7, 0.7), color, { Shape = Enum.PartType.Cylinder })
+		dome.CFrame = CFrame.Angles(0, 0, math.pi / 2)
+		return dome
 	elseif product and product.category == "Fromage" then
 		local wheel = Util.part(Vector3.new(0.45, 0.9, 0.9), color, { Shape = Enum.PartType.Cylinder })
 		wheel.CFrame = CFrame.Angles(0, 0, math.pi / 2)

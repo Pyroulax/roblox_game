@@ -46,10 +46,11 @@ export type Today = {
 	customersLost: number,
 	waste: number,
 }
-export type Phase = "Preparation" | "Ouvert" | "Fermeture" | "Bilan" | "Faillite"
+export type Phase = "Preparation" | "Ouvert" | "Pause" | "Fermeture" | "Bilan" | "Faillite"
 
 local FLUSH_INTERVAL = 0.2 -- s : regroupement des StateChanged (≈ 5/s max)
 local EPS = 1e-6
+local DEFAULT_OPEN_MINUTE = 9 * 60 -- heure affichée hors partie (aucun jour chargé)
 
 local ShopState = {}
 
@@ -58,7 +59,9 @@ ShopState.data = nil :: Data?
 ShopState.persistence = false
 ShopState.canSave = false -- false si le chargement a échoué : ne jamais écraser la sauvegarde
 ShopState.phase = "Preparation" :: Phase
-ShopState.clock = GameConfig.Time.OpenMinute
+ShopState.clock = DEFAULT_OPEN_MINUTE
+-- Plage d'ouverture en cours ou qui vient de se terminer (1 ou 2 ; 0 avant la 1re ouverture du jour).
+ShopState.session = 0
 ShopState.today = nil :: Today?
 ShopState.waitingCustomers = 0
 
@@ -139,7 +142,8 @@ function ShopState.SetOwner(player: Player, data: Data, persistence: boolean, ca
 	ShopState.data = data
 	ShopState.persistence = persistence
 	ShopState.canSave = canSave
-	ShopState.clock = GameConfig.Time.OpenMinute
+	ShopState.clock = ShopState.FirstOpenMinute(data.day)
+	ShopState.session = 0
 	ShopState.today = newToday()
 	ShopState.waitingCustomers = 0
 	local old = ShopState.phase
@@ -161,7 +165,8 @@ function ShopState.ClearOwner()
 	ShopState.waitingCustomers = 0
 	local old = ShopState.phase
 	ShopState.phase = "Preparation"
-	ShopState.clock = GameConfig.Time.OpenMinute
+	ShopState.clock = DEFAULT_OPEN_MINUTE
+	ShopState.session = 0
 	ShopState.OwnerChanged:Fire(nil)
 	ShopState.DataReplaced:Fire()
 	if old ~= "Preparation" then
@@ -174,7 +179,8 @@ function ShopState.ReplaceData(data: Data)
 	sanitizeData(data)
 	ShopState.data = data
 	ShopState.today = newToday()
-	ShopState.clock = GameConfig.Time.OpenMinute
+	ShopState.clock = ShopState.FirstOpenMinute(data.day)
+	ShopState.session = 0
 	ShopState.DataReplaced:Fire()
 	ShopState.MarkDirty()
 end
@@ -198,8 +204,10 @@ function ShopState.SetPhase(phase: Phase)
 	ShopState.MarkDirty()
 end
 
+-- Phases où l'on sert les clients présents (V1.3 : la pause de midi en fait partie).
 function ShopState.IsServicePhase(): boolean
-	return ShopState.phase == "Ouvert" or ShopState.phase == "Fermeture"
+	local phase = ShopState.phase
+	return phase == "Ouvert" or phase == "Pause" or phase == "Fermeture"
 end
 
 function ShopState.SetWaiting(n: number)
@@ -221,6 +229,61 @@ end
 
 function ShopState.MonthNumber(day: number): number
 	return math.floor((day - 1) / GameConfig.Time.DaysPerMonth) + 1
+end
+
+-- Semaine et horaires (spec V1.3 §4) ------------------------------------------------
+-- 1 = lundi … 7 = dimanche ; le jour 1 de la partie est Time.FirstWeekday.
+function ShopState.Weekday(day: number): number
+	return ((GameConfig.Time.FirstWeekday - 1 + day - 1) % 7) + 1
+end
+
+function ShopState.WeekdayName(day: number): string
+	return GameConfig.Time.WeekdayNames[ShopState.Weekday(day)] or ""
+end
+
+-- Plages d'ouverture du jour : { {début, fin}, … } en minutes (vide = fermé).
+function ShopState.OpenRanges(day: number): { { number } }
+	return GameConfig.Time.Schedule[ShopState.Weekday(day)] or {}
+end
+
+function ShopState.IsClosedDay(day: number): boolean
+	return #ShopState.OpenRanges(day) == 0
+end
+
+function ShopState.FirstOpenMinute(day: number): number
+	local first = ShopState.OpenRanges(day)[1]
+	return if first then first[1] else DEFAULT_OPEN_MINUTE
+end
+
+-- Plage en cours (phase Ouvert) : { début, fin } ou nil.
+function ShopState.CurrentRange(): { number }?
+	local data = ShopState.data
+	if not data or ShopState.phase ~= "Ouvert" or ShopState.session < 1 then
+		return nil
+	end
+	return ShopState.OpenRanges(data.day)[ShopState.session]
+end
+
+-- Heure de la prochaine ouverture du jour (préparation : 1re plage ; pause : plage suivante).
+function ShopState.NextOpenMinute(): number?
+	local data = ShopState.data
+	if not data then
+		return nil
+	end
+	local ranges = ShopState.OpenRanges(data.day)
+	if ShopState.phase == "Preparation" then
+		return if ranges[1] then ranges[1][1] else nil
+	elseif ShopState.phase == "Pause" then
+		local nextRange = ranges[ShopState.session + 1]
+		return if nextRange then nextRange[1] else nil
+	end
+	return nil
+end
+
+-- De nouveaux clients peuvent-ils encore arriver ? (pas dans les dernières minutes d'une plage)
+function ShopState.CustomersMayArrive(): boolean
+	local range = ShopState.CurrentRange()
+	return range ~= nil and ShopState.clock < range[2] - GameConfig.Time.LastCustomerMarginMinutes
 end
 
 -- Stock (lecture) ----------------------------------------------------------------
@@ -290,6 +353,10 @@ function ShopState.BuildSnapshot(): { [string]: any }?
 	end
 	local salaries, rent = ShopState.MonthlyCosts()
 	local m = data.month
+	local openRanges = {}
+	for _, r in ShopState.OpenRanges(data.day) do
+		table.insert(openRanges, { r[1], r[2] })
+	end
 	return {
 		phase = ShopState.phase,
 		day = data.day,
@@ -297,6 +364,12 @@ function ShopState.BuildSnapshot(): { [string]: any }?
 		month = ShopState.MonthNumber(data.day),
 		daysPerMonth = GameConfig.Time.DaysPerMonth,
 		clock = math.floor(ShopState.clock),
+		-- V1.3 §4 : semaine et horaires
+		weekday = ShopState.Weekday(data.day),
+		weekdayName = ShopState.WeekdayName(data.day),
+		session = if ShopState.phase == "Ouvert" then ShopState.session else 0,
+		nextOpenMinute = ShopState.NextOpenMinute(),
+		openRanges = openRanges,
 		money = round(data.money, 2),
 		reputation = round(data.reputation, 1),
 		stock = stock,

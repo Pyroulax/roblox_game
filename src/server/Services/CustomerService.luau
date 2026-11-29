@@ -40,6 +40,16 @@ local HEAD_SHAKE_ANGLE = 25 -- degrés
 local HEAD_SHAKE_STEP = 0.14 -- s par demi-mouvement
 local BAG_COLOR = Color3.fromRGB(190, 150, 104)
 local BAG_FALLBACK_SIZE = Vector3.new(0.9, 1.1, 0.55)
+-- V1.3 §2 : paiement au TPE. Point client côté allée ≈ (12.6, 0.2, -17.6) quand le tonneau est fermé ;
+-- calculé depuis la position du TPE (+4 studs vers l'allée) pour suivre le tonneau.
+local TPE_STAND_DEFAULT = Vector3.new(12.6, 0.2, -17.6)
+local TPE_STAND_OFFSET = Vector3.new(0, 0, 4)
+local CARD_SHOW_TIME = 0.6 -- s : le client montre sa carte avant de l'insérer
+local CARD_INSERT_TIME = 0.6 -- s
+local CARD_RETURN_TIME = 0.35 -- s
+local CARD_INSERT_DEPTH = 0.45 -- fraction de la longueur de la carte entrée dans la fente
+local CARD_FALLBACK_SIZE = Vector3.new(0.55, 0.03, 0.35)
+local CARD_COLOR = Color3.fromRGB(40, 90, 170)
 
 local FIRST_NAMES = {
 	"Camille", "Louise", "Léa", "Chloé", "Manon", "Inès", "Jeanne", "Alice", "Lucie", "Juliette",
@@ -90,6 +100,8 @@ export type Customer = {
 	moveRetries: number,
 	conns: { RBXScriptConnection },
 	waveTrack: AnimationTrack?,
+	toTpe: boolean, -- V1.3 : en route vers le TPE ou en train de payer
+	card: Instance?, -- V1.3 : sa carte bancaire (clone soudé à la main, puis dans la fente)
 }
 
 local CustomerService = {}
@@ -116,12 +128,14 @@ end
 
 -- Commande ---------------------------------------------------------------------------
 
+-- Poids de tirage : rareté du produit (orderWeight, spec V1.3 §6) × sensibilité au prix.
 local function productWeight(p: Products.Product): number
+	local rarity = if type(p.orderWeight) == "number" then math.max(0, p.orderWeight) else 1
 	local price = ShopState.data and ShopState.data.prices[p.id] or p.sellPrice
 	if price <= p.sellPrice then
-		return 1
+		return rarity
 	end
-	return math.max(0, 1 - CFG.PriceSensitivity * (price / p.sellPrice - 1))
+	return rarity * math.max(0, 1 - CFG.PriceSensitivity * (price / p.sellPrice - 1))
 end
 
 local function randomQty(p: Products.Product): number
@@ -352,7 +366,12 @@ local function faceShop(c: Customer)
 end
 
 local function refreshQueueSlots()
-	for i, c in queue do
+	local i = 0
+	for _, c in queue do
+		if c.toTpe then
+			continue -- parti payer au TPE (V1.3) : ne reprend pas de place dans la file
+		end
+		i += 1
 		local slotPos = QUEUE_SLOTS[math.min(i, #QUEUE_SLOTS)]
 		if c.slot ~= i then
 			c.slot = i
@@ -565,6 +584,246 @@ function CustomerService.GiveBag(c: Customer)
 	bag.Parent = model
 end
 
+-- Paiement au TPE (V1.3 §2, étapes 7-8) --------------------------------------------------
+
+local function tpeModel(): Instance?
+	local map = workspace:FindFirstChild("Map")
+	local shop = map and map:FindFirstChild("LEpiSeRit")
+	local boutique = shop and shop:FindFirstChild("Boutique")
+	local barrel = boutique and boutique:FindFirstChild("Tonneau_Entree")
+	return barrel and barrel:FindFirstChild("TPE")
+end
+
+local function boxCenter(inst: Instance?): Vector3?
+	if not inst then
+		return nil
+	end
+	if inst:IsA("BasePart") then
+		return inst.Position
+	end
+	if inst:IsA("Model") then
+		local ok, cf = pcall(function()
+			return (inst :: Model):GetBoundingBox()
+		end)
+		if ok then
+			return cf.Position
+		end
+	end
+	return nil
+end
+
+-- Point où se tient le client : côté allée du tonneau, face au TPE (suit le tonneau s'il est déplacé).
+local function tpeStand(): (Vector3, Vector3)
+	local center = boxCenter(tpeModel())
+	if center then
+		return Vector3.new(center.X, TPE_STAND_DEFAULT.Y, center.Z) + TPE_STAND_OFFSET, center
+	end
+	return TPE_STAND_DEFAULT, TPE_STAND_DEFAULT - TPE_STAND_OFFSET
+end
+
+-- Repère de la fente : regard = sens d'insertion (du bord vers le centre du boîtier).
+local function slotCFrame(): CFrame?
+	local tpe = tpeModel()
+	if not tpe then
+		return nil
+	end
+	local center = boxCenter(tpe)
+	local fente = tpe:FindFirstChild("Fente", true)
+	if fente and fente:IsA("Attachment") then
+		local p = fente.WorldPosition
+		local inward = if center then Vector3.new(center.X - p.X, 0, center.Z - p.Z) else Vector3.zero
+		if inward.Magnitude < 1e-3 then
+			inward = Vector3.zAxis
+		end
+		return CFrame.lookAt(p, p + inward.Unit)
+	end
+	if center then
+		return CFrame.new(center + Vector3.new(0, 0.2, 0))
+	end
+	return nil
+end
+
+-- Carte : une pièce racine (cardRoot) à laquelle les autres pièces sont soudées.
+local function makeCard(): (Instance?, BasePart?)
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local props = assets and assets:FindFirstChild("Props")
+	local template = props and props:FindFirstChild("CarteBancaire")
+	local card: Instance
+	if template and (template:IsA("Model") or template:IsA("BasePart")) then
+		card = template:Clone()
+	else
+		local p = Instance.new("Part")
+		p.Size = CARD_FALLBACK_SIZE
+		p.Color = CARD_COLOR
+		p.Material = Enum.Material.SmoothPlastic
+		card = p
+	end
+	card.Name = "CarteBancaire"
+	local parts: { BasePart } = {}
+	if card:IsA("BasePart") then
+		table.insert(parts, card)
+	end
+	for _, d in card:GetDescendants() do
+		if d:IsA("BasePart") then
+			table.insert(parts, d)
+		elseif d:IsA("Script") or d:IsA("LocalScript") then
+			d:Destroy()
+		end
+	end
+	if #parts == 0 then
+		card:Destroy()
+		return nil, nil
+	end
+	local root = if card:IsA("Model") and card.PrimaryPart then card.PrimaryPart else parts[1]
+	for _, p in parts do
+		p.Anchored = false
+		p.CanCollide = false
+		p.CanTouch = false
+		p.CanQuery = false
+		p.Massless = true
+		p.CollisionGroup = COLLISION_GROUP
+		if p ~= root then
+			local w = Instance.new("WeldConstraint")
+			w.Part0 = root
+			w.Part1 = p
+			w.Parent = p
+		end
+	end
+	return card, root
+end
+
+local function cardRootOf(card: Instance): BasePart?
+	if card:IsA("BasePart") then
+		return card
+	end
+	if card:IsA("Model") then
+		return card.PrimaryPart or card:FindFirstChildWhichIsA("BasePart", true)
+	end
+	return nil
+end
+
+-- Soude la carte (root) à la main droite du client, à plat dans la paume.
+local function weldCardToHand(c: Customer, root: BasePart): boolean
+	local hand = c.model:FindFirstChild("RightHand")
+	if not hand or not hand:IsA("BasePart") then
+		return false
+	end
+	local grip = hand:FindFirstChild("RightGripAttachment")
+	local gripCf = if grip and grip:IsA("Attachment") then grip.WorldCFrame else hand.CFrame
+	root.Anchored = false
+	root.CFrame = gripCf
+	local w = Instance.new("WeldConstraint")
+	w.Name = "MainCarte"
+	w.Part0 = hand
+	w.Part1 = root
+	w.Parent = root
+	return true
+end
+
+local function destroyCard(c: Customer)
+	local card = c.card
+	c.card = nil
+	if card then
+		card:Destroy()
+	end
+end
+
+-- Le client quitte la file, marche jusqu'au TPE, sort SA carte et l'insère dans la fente.
+-- onReady() est appelé quand la carte est insérée (sauf si le client part ou disparaît entre-temps).
+function CustomerService.GoToTpe(c: Customer, onReady: () -> ())
+	if c.state == "Leaving" or not c.model.Parent then
+		return
+	end
+	c.toTpe = true
+	c.slot = nil
+	refreshQueueSlots()
+	local stand, tpeCenter = tpeStand()
+	local function stillValid(): boolean
+		return c.toTpe and c.state ~= "Leaving" and c.model.Parent ~= nil
+	end
+	walkTo(c, stand, function()
+		if not stillValid() then
+			return
+		end
+		local pos = c.root.Position
+		c.root.CFrame = CFrame.lookAt(pos, Vector3.new(tpeCenter.X, pos.Y, tpeCenter.Z))
+
+		destroyCard(c)
+		local card, root = makeCard()
+		if card and root and weldCardToHand(c, root) then
+			card.Parent = c.model
+			c.card = card
+		elseif card then
+			card:Destroy()
+		end
+
+		task.delay(CARD_SHOW_TIME, function()
+			if not stillValid() then
+				return
+			end
+			local current = c.card
+			local cardRoot = current and cardRootOf(current)
+			local slot = slotCFrame()
+			if current and cardRoot and slot then
+				local hold = cardRoot:FindFirstChild("MainCarte")
+				if hold then
+					hold:Destroy()
+				end
+				-- Carte à plat, grand côté dans le sens d'insertion, à moitié entrée dans la fente.
+				local size = cardRoot.Size
+				local rot = if size.X >= size.Z then CFrame.Angles(0, math.pi / 2, 0) else CFrame.identity
+				local len = math.max(size.X, size.Z)
+				local target = slot * CFrame.new(0, 0, len * (0.5 - CARD_INSERT_DEPTH)) * rot
+				cardRoot.Anchored = true
+				TweenService:Create(cardRoot, TweenInfo.new(CARD_INSERT_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
+					CFrame = target,
+				}):Play()
+			end
+			task.delay(CARD_INSERT_TIME, function()
+				if stillValid() then
+					onReady()
+				end
+			end)
+		end)
+	end)
+end
+
+-- Commande annulée pendant le trajet ou au TPE : la carte disparaît, le client reprend sa place.
+function CustomerService.ReturnToQueue(c: Customer)
+	if not c.toTpe then
+		return
+	end
+	c.toTpe = false
+	destroyCard(c)
+	if c.state ~= "Leaving" and c.model.Parent then
+		c.slot = nil
+		refreshQueueSlots()
+	end
+end
+
+-- Encaissement réussi : la carte revient dans la main puis disparaît, le client prend le sac et part.
+function CustomerService.CompletePayment(c: Customer, mood: string)
+	local card = c.card
+	c.card = nil -- Leave ne la détruit pas : on termine son animation ici
+	if card and c.model.Parent then
+		local root = cardRootOf(card)
+		local hand = c.model:FindFirstChild("RightHand")
+		if root and hand and hand:IsA("BasePart") then
+			root.Anchored = true
+			TweenService:Create(root, TweenInfo.new(CARD_RETURN_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+				CFrame = hand.CFrame,
+			}):Play()
+		end
+		task.delay(CARD_RETURN_TIME + 0.15, function()
+			card:Destroy()
+		end)
+	elseif card then
+		card:Destroy()
+	end
+	CustomerService.GiveBag(c)
+	CustomerService.Leave(c, mood)
+end
+
 -- mood : "happy" | "angry" | "disappointed" | "neutral"
 function CustomerService.Leave(c: Customer, mood: string)
 	if c.state == "Leaving" then
@@ -580,6 +839,8 @@ function CustomerService.Leave(c: Customer, mood: string)
 		c.prompt:Destroy()
 		c.prompt = nil
 	end
+	destroyCard(c) -- départ avant l'encaissement : la carte ne reste pas dans la fente
+	c.toTpe = false
 	local m = MOOD_TEXT[mood] or MOOD_TEXT.neutral
 	setBubbleMessage(c, m.text, m.color)
 	refreshQueueSlots()
@@ -630,6 +891,9 @@ function CustomerService.SetServed(c: Customer, served: boolean)
 		return
 	end
 	c.state = served and "Served" or "Waiting"
+	if not served then
+		CustomerService.ReturnToQueue(c)
+	end
 	CustomerService.RefreshPrompts()
 end
 
@@ -810,6 +1074,8 @@ local function spawnCustomer()
 		moveRetries = 0,
 		conns = {},
 		waveTrack = nil,
+		toTpe = false,
+		card = nil,
 	}
 
 	local firstSlot = QUEUE_SLOTS[1]
@@ -852,7 +1118,7 @@ end
 
 local function update(dt: number)
 	local phase = ShopState.phase
-	if ShopState.owner and phase == "Ouvert" and ShopState.clock < GameConfig.Time.LastCustomerMinute then
+	if ShopState.owner and phase == "Ouvert" and ShopState.CustomersMayArrive() then
 		nextSpawnIn -= dt
 		if nextSpawnIn <= 0 then
 			if CustomerService.ActiveCount() < CFG.MaxWaiting then
@@ -864,7 +1130,7 @@ local function update(dt: number)
 		end
 	end
 
-	if phase ~= "Ouvert" and phase ~= "Fermeture" then
+	if not ShopState.IsServicePhase() then -- Ouvert, Pause (V1.3) ou Fermeture
 		return
 	end
 	for _, c in table.clone(queue) do

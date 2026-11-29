@@ -28,6 +28,7 @@ Theme.Colors = {
 	InoxDark = Color3.fromRGB(112, 118, 124),
 	Warning = Color3.fromRGB(236, 172, 58),
 	Danger = Color3.fromRGB(214, 84, 70),
+	Pause = Color3.fromRGB(122, 172, 214), -- bleu calme : pause de midi (à valider par la direction artistique)
 }
 
 Theme.Font = {
@@ -235,21 +236,39 @@ function Theme.screenGui(name: string, displayOrder: number, parent: Instance): 
 	})
 end
 
--- Libellés français des étapes de préparation.
-function Theme.stepName(step: string, takeStation: string?): string
+-- Noms courts des vitrines (Products.display).
+Theme.DisplayNames = {
+	Etalage_Gauche = "Vitrine gauche",
+	Etalage_Droit = "Vitrine droite",
+	Etageres_Murales = "Étagère",
+} :: { [string]: string }
+
+-- Libellés français des étapes de préparation (V1.3 : pick -> steps -> deposit -> sac).
+function Theme.stepName(step: string, display: string?): string
 	if step == "slice" then
 		return "Trancheuse"
 	elseif step == "weigh" then
 		return "Balance"
-	elseif step == "take" then
-		if takeStation == "Etageres_Murales" then
-			return "Étagère"
-		end
-		return "Vitrine"
+	elseif step == "pick" or step == "take" then
+		return (if display then Theme.DisplayNames[display] else nil) or "Vitrine"
+	elseif step == "deposit" then
+		return "Planche"
+	elseif step == "bag" then
+		return "Sac"
 	elseif step == "pay" then
 		return "TPE"
 	end
 	return step
+end
+
+-- Minutes depuis minuit -> "16h" ou "19h30" (horaires affichés).
+function Theme.hourText(minutes: number): string
+	local m = math.floor(minutes)
+	local h, mm = math.floor(m / 60) % 24, m % 60
+	if mm == 0 then
+		return string.format("%dh", h)
+	end
+	return string.format("%dh%02d", h, mm)
 end
 
 return Theme

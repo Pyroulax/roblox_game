@@ -1,16 +1,20 @@
 --!strict
 -- Animations de service en première personne (client, joueur local uniquement).
--- Contrat : docs/specs/V1_1_ANIMATIONS.md §3 (ActionPlayed) et §4.
+-- Contrats : docs/specs/V1_1_ANIMATIONS.md (§3-4) et docs/specs/V1_3_SERVICE.md (§2-3, prioritaire).
 -- Écoute MiniGameStart / ActionPlayed / OrderUpdated / StateChanged ; n'envoie JAMAIS rien au serveur.
 -- Point d'entrée : require(script.Animation).Start()
 --
--- Modules : Slice (trancher), Weigh (peser), Take (prendre), Pay (encaisser), Greet (prise de
--- commande), Held (plateau des articles), Arms (bras IK + manches), Bob (balancement), Paper
+-- Modules : Pick (choisir en vitrine + gros plan), Slice (trancher), Weigh (peser), Deposit (poser
+-- sur la planche), Bag (sac : prendre, remplir, poser, remettre), Pay (encaisser), Greet (prise de
+-- commande), Placement (placement/immobilisation aux postes, caméra), Held (une chose en main),
+-- Board (planche de préparation), Arms (bras IK + manches + lumière), Bob (balancement), Paper
 -- (feuille pliable), Gestures (gestes communs), Stations (équipements), Util (outils, jobs).
--- Emplacements de jobs : slice, weigh, pay, deliver, greet, take_<productId>.
+-- Emplacements de jobs : pick, slice, weigh, pay, deliver, greet, takeBag, placeBag,
+-- deposit_<productId>, fillBag_<productId>.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Products = require(Shared:WaitForChild("Config"):WaitForChild("Products") :: ModuleScript)
@@ -19,11 +23,15 @@ local Util = require(script.Util)
 local Bob = require(script.Bob)
 local Arms = require(script.Arms)
 local Held = require(script.Held)
+local Board = require(script.Board)
 local Stations = require(script.Stations)
 local Gestures = require(script.Gestures)
+local Placement = require(script.Placement)
+local Pick = require(script.Pick)
 local Slice = require(script.Slice)
 local Weigh = require(script.Weigh)
-local Take = require(script.Take)
+local Deposit = require(script.Deposit)
+local Bag = require(script.Bag)
 local Pay = require(script.Pay)
 local Greet = require(script.Greet)
 
@@ -31,32 +39,27 @@ local Animation = {}
 
 local player = Players.LocalPlayer
 
-local SYNC_GRACE = 2.5 -- s : délai avant de recréer un article « terminé » non animé
+local SYNC_GRACE = 2.5 -- s : délai avant de corriger un état visuel qui ne correspond pas à la commande
 
 local started = false
 local currentPhase: string? = nil
 local orderCustomer: string? = nil
-local doneSince: { [string]: number } = {}
+local mismatchSince: { [string]: number } = {}
 
 local function str(v: any): string?
 	return if type(v) == "string" then v else nil
 end
 
 ----------------------------------------------------------------------------------------------------
--- Événements
+-- Nettoyage
 ----------------------------------------------------------------------------------------------------
 
-local function prepSlots(): { string }
-	local list = { "slice", "weigh", "greet" }
-	for _, p in Products.List do
-		table.insert(list, "take_" .. p.id)
-	end
-	return list
-end
-
+-- Annule tout ce qui prépare la commande (l'encaissement validé et la remise du sac continuent).
 local function cancelPreparation()
-	for _, slot in prepSlots() do
-		Util.cancel(slot)
+	for _, slot in Util.activeSlots() do
+		if slot ~= "pay" and slot ~= "deliver" then
+			Util.cancel(slot)
+		end
 	end
 	local pay = Util.get("pay")
 	if pay and pay.data.result == nil then
@@ -64,22 +67,43 @@ local function cancelPreparation()
 	end
 end
 
-local function resetAll()
-	Util.cancelAll()
+local function clearOrderVisuals()
 	Held.clear()
 	Held.setTucked(false)
+	Board.clear()
+	if not Util.get("pay") and not Util.get("deliver") then
+		Bag.clear()
+	end
 	Arms.clearLayer("action")
 	Stations.showAllExemplars()
-	table.clear(doneSince)
+	table.clear(mismatchSince)
+end
+
+local function resetAll()
+	Util.cancelAll()
+	Placement.reset()
+	Held.clear()
+	Held.setTucked(false)
+	Board.clear()
+	Bag.clear()
+	Arms.clearLayer("action")
+	Stations.showAllExemplars()
+	table.clear(mismatchSince)
 	orderCustomer = nil
 end
+
+----------------------------------------------------------------------------------------------------
+-- Événements
+----------------------------------------------------------------------------------------------------
 
 local function onMiniGameStart(payload: any)
 	if type(payload) ~= "table" then
 		return
 	end
 	local kind = payload.kind
-	if kind == "slice" then
+	if kind == "pick" then
+		Pick.start(payload)
+	elseif kind == "slice" then
 		Slice.start(payload)
 	elseif kind == "weigh" then
 		Weigh.start(payload)
@@ -93,81 +117,129 @@ local function onActionPlayed(payload: any)
 		return
 	end
 	local action = payload.action
-	if action == "slice" then
+	local pid = str(payload.productId)
+	if action == "pick" then
+		Pick.result(payload)
+	elseif action == "slice" then
 		Slice.result(payload)
 	elseif action == "weigh" then
 		Weigh.result(payload)
-	elseif action == "take" then
-		Take.play(payload)
+	elseif action == "deposit" then
+		if pid then
+			Deposit.play(pid)
+		end
+	elseif action == "takeBag" then
+		Bag.take()
+	elseif action == "fillBag" then
+		Bag.fill(pid)
+	elseif action == "placeBag" then
+		Bag.place()
 	elseif action == "pay" then
 		Pay.result(payload)
 	elseif action == "orderTaken" then
 		Greet.play()
 	end
-	-- customerLeft : rien côté joueur (réactions du client gérées par le serveur).
+	-- bagFull, customerAtTpe, customerLeft : rien côté joueur (le serveur anime le client).
 end
 
 local function busy(): boolean
-	for _, slot in prepSlots() do
-		if slot ~= "greet" and Util.get(slot) then
+	for _, slot in Util.activeSlots() do
+		if slot ~= "greet" then
 			return true
 		end
 	end
 	return false
 end
 
--- Synchronise les articles tenus avec la commande (filet de sécurité si une animation a été manquée).
+-- Vrai si l'écart `key` persiste depuis plus de SYNC_GRACE (et rien n'est en cours d'animation).
+local function mismatch(key: string, isMismatch: boolean): boolean
+	if not isMismatch then
+		mismatchSince[key] = nil
+		return false
+	end
+	local now = os.clock()
+	mismatchSince[key] = mismatchSince[key] or now
+	if now - mismatchSince[key] > SYNC_GRACE and not busy() then
+		mismatchSince[key] = nil
+		return true
+	end
+	return false
+end
+
+-- Filet de sécurité : remet l'état visuel en accord avec la commande si une animation a été manquée.
 local function onOrderUpdated(order: any)
 	if type(order) ~= "table" then
 		cancelPreparation()
-		Held.clear()
-		Held.setTucked(false)
-		Stations.showAllExemplars()
-		table.clear(doneSince)
+		clearOrderVisuals()
+		Placement.reset()
 		orderCustomer = nil
 		return
 	end
 	local customer = str(order.customerName)
 	if customer ~= orderCustomer then
-		table.clear(doneSince)
+		table.clear(mismatchSince)
 		orderCustomer = customer
 	end
-	local inOrder: { [string]: boolean } = {}
 	local items = if type(order.items) == "table" then order.items else {}
-	local now = os.clock()
+	local lineById: { [string]: any } = {}
 	for _, line in items do
-		if type(line) ~= "table" then
-			continue
+		if type(line) == "table" and type(line.productId) == "string" then
+			lineById[line.productId] = line
 		end
-		local pid = str(line.productId)
-		if not pid then
-			continue
-		end
-		local id = pid :: string
-		if line.failed == true then
-			Held.remove(id)
-			doneSince[id] = nil
-			continue
-		end
-		inOrder[id] = true
-		if line.done == true then
-			doneSince[id] = doneSince[id] or now
-			if not Held.has(id) and now - doneSince[id] > SYNC_GRACE and not busy() and not Util.get("pay") then
-				local product = Products.Get(id)
-				local v = if product and product.unit == "kg" then Util.packetVisual(id) else Util.productVisual(id)
-				if v then
-					Util.setCenter(v, Gestures.camCF(Vector3.new(0, -1.6, -1.6)))
-					Held.add(id, v)
-				end
+	end
+
+	-- Ce qui est en main
+	local holding = str(order.holding)
+	local current = Held.current()
+	if mismatch("held", holding ~= current) then
+		if holding == nil then
+			Held.clear()
+		elseif holding == Held.BAG_KEY then
+			local bag = Util.bagVisual()
+			if bag then
+				Util.setCenter(bag, Held.bagSlotWorld() or Gestures.camCF(Vector3.new(0.4, -1.6, -1.5)))
+				Held.add(Held.BAG_KEY, bag)
+			end
+		else
+			local id = holding :: string
+			local line = lineById[id]
+			local product = Products.Get(id)
+			local steps = if line and type(line.steps) == "table" then #line.steps else (if product then #product.steps else 0)
+			local stepIndex = if line and type(line.stepIndex) == "number" then line.stepIndex else 1
+			local v = if steps > 0 and stepIndex > steps then Util.packetVisual(id) else Util.productVisual(id)
+			if v then
+				Util.setCenter(v, Gestures.camCF(Vector3.new(0.3, -1.6, -1.6)))
+				Held.add(id, v)
 			end
 		end
 	end
-	if not Util.get("pay") then
-		for _, id in Held.productIds() do
-			if not inOrder[id] then
-				Held.remove(id)
+
+	-- Planche : articles déposés et pas encore dans le sac
+	for id, line in lineById do
+		local shouldBeOnBoard = line.deposited == true and line.inBag ~= true and line.failed ~= true
+		if mismatch("board_" .. id, shouldBeOnBoard ~= Board.has(id)) then
+			if shouldBeOnBoard then
+				local product = Products.Get(id)
+				local v = if product and #product.steps > 0 then Util.packetVisual(id) else Util.productVisual(id)
+				if v then
+					Board.add(id, v)
+				end
+			else
+				Board.remove(id)
 			end
 		end
+	end
+	for _, id in Board.productIds() do
+		if not lineById[id] then
+			Board.remove(id)
+		end
+	end
+
+	-- Sac posé à côté du TPE
+	local stage = str(order.stage)
+	local bagShouldBePlaced = stage == "WaitCustomer" or stage == "ReadyToPay"
+	if mismatch("placedBag", bagShouldBePlaced and Bag.placed() == nil) then
+		Bag.ensurePlaced()
 	end
 end
 
@@ -178,7 +250,8 @@ local function onStateChanged(snapshot: any)
 	local phase = str(snapshot.phase)
 	if phase and phase ~= currentPhase then
 		currentPhase = phase
-		if phase ~= "Ouvert" and phase ~= "Fermeture" then
+		-- Pendant la pause de midi, les clients restants peuvent encore être servis.
+		if phase ~= "Ouvert" and phase ~= "Fermeture" and phase ~= "Pause" then
 			resetAll()
 		end
 	end
@@ -252,6 +325,23 @@ function Animation.IsStarted(): boolean
 	return started
 end
 
+-- À appeler par l'interface quand une fenêtre de mini-jeu est fermée SANS résultat (Annuler) :
+-- l'animation correspondante s'arrête, le joueur est libéré et la caméra revient.
+-- `kind` = "pick" | "slice" | "weigh" | "pay" (nil = tous).
+function Animation.MiniGameClosed(kind: string?)
+	if kind == nil or kind == "pick" then
+		Pick.cancel()
+	end
+	for _, slot in { "slice", "weigh", "pay" } do
+		if kind == nil or kind == slot then
+			local job = Util.get(slot)
+			if job and job.data.result == nil then
+				job.data.cancelled = true
+			end
+		end
+	end
+end
+
 -- Balancement à la marche (caméra + mains), activé par défaut.
 function Animation.SetWalkBob(enabled: boolean)
 	Bob.setEnabled(enabled)
@@ -274,7 +364,7 @@ end
 
 -- Rejoue localement un événement (tests en Studio uniquement ; purement visuel).
 function Animation.Simulate(eventName: string, payload: any)
-	if not game:GetService("RunService"):IsStudio() then
+	if not RunService:IsStudio() then
 		return
 	end
 	if eventName == "MiniGameStart" then

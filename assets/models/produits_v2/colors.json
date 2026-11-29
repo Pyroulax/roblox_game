@@ -1,0 +1,344 @@
+{
+  "PileSacs__plis": {
+    "rgb": [
+      158,
+      118,
+      74
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "PileSacs__poignees": {
+    "rgb": [
+      166,
+      124,
+      78
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "PileSacs__sacs_a": {
+    "rgb": [
+      190,
+      146,
+      94
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "PileSacs__sacs_b": {
+    "rgb": [
+      174,
+      130,
+      82
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "PlancheDecoupe__bois": {
+    "rgb": [
+      200,
+      156,
+      104
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "PlancheDecoupe__rigole": {
+    "rgb": [
+      150,
+      106,
+      62
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "PlancheDecoupe__veines": {
+    "rgb": [
+      172,
+      124,
+      74
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "olives_provencales__ail": {
+    "rgb": [
+      240,
+      234,
+      218
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "olives_provencales__herbes": {
+    "rgb": [
+      82,
+      112,
+      50
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "olives_provencales__jatte": {
+    "rgb": [
+      184,
+      96,
+      58
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "olives_provencales__olives_noires": {
+    "rgb": [
+      46,
+      34,
+      42
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "olives_provencales__olives_vertes": {
+    "rgb": [
+      120,
+      112,
+      46
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "olives_provencales__poivron": {
+    "rgb": [
+      196,
+      48,
+      38
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "panettone__croute": {
+    "rgb": [
+      178,
+      106,
+      42
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "panettone__papier": {
+    "rgb": [
+      232,
+      218,
+      188
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "panettone__ruban": {
+    "rgb": [
+      186,
+      30,
+      42
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "panettone__sucre": {
+    "rgb": [
+      248,
+      244,
+      232
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tapenade_basilic__bande": {
+    "rgb": [
+      64,
+      140,
+      58
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "tapenade_basilic__bocal": {
+    "rgb": [
+      214,
+      232,
+      226
+    ],
+    "material": "glass",
+    "transparency": 0.7
+  },
+  "tapenade_basilic__contenu": {
+    "rgb": [
+      96,
+      130,
+      52
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tapenade_basilic__couvercle": {
+    "rgb": [
+      70,
+      116,
+      56
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "tapenade_basilic__etiquette": {
+    "rgb": [
+      236,
+      242,
+      226
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "tapenade_basilic__feuilles": {
+    "rgb": [
+      54,
+      112,
+      40
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tapenade_figue__bande": {
+    "rgb": [
+      120,
+      44,
+      78
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "tapenade_figue__bocal": {
+    "rgb": [
+      214,
+      232,
+      226
+    ],
+    "material": "glass",
+    "transparency": 0.7
+  },
+  "tapenade_figue__contenu": {
+    "rgb": [
+      110,
+      52,
+      70
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tapenade_figue__couvercle": {
+    "rgb": [
+      196,
+      160,
+      72
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "tapenade_figue__etiquette": {
+    "rgb": [
+      244,
+      232,
+      214
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "tapenade_figue__graines": {
+    "rgb": [
+      236,
+      214,
+      160
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tiramisu__biscuit": {
+    "rgb": [
+      150,
+      104,
+      70
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tiramisu__cacao": {
+    "rgb": [
+      92,
+      56,
+      36
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tiramisu__creme": {
+    "rgb": [
+      246,
+      236,
+      212
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tiramisu__verrine": {
+    "rgb": [
+      220,
+      232,
+      236
+    ],
+    "material": "glass",
+    "transparency": 0.75
+  },
+  "vin__bouteille": {
+    "rgb": [
+      30,
+      50,
+      34
+    ],
+    "material": "glass",
+    "transparency": 0.25
+  },
+  "vin__capsule": {
+    "rgb": [
+      128,
+      22,
+      38
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "vin__etiquette": {
+    "rgb": [
+      240,
+      230,
+      204
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "vin__liseres": {
+    "rgb": [
+      196,
+      156,
+      72
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "vin__vin": {
+    "rgb": [
+      110,
+      24,
+      40
+    ],
+    "material": "food",
+    "transparency": 0.0
+  }
+}

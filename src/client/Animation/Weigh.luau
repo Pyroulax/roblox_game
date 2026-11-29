@@ -1,12 +1,12 @@
 --!strict
 -- PESER (MiniGameStart weigh -> ActionPlayed weigh)
 --  * paquet déjà en main (après la trancheuse) : posé sur le plateau ;
---  * fromage : produit pris en vitrine, un couteau détache un quartier (« clac »), le fromage
---    retourne en vitrine, le quartier est posé sur une feuille sur le plateau ;
---  * pâtes / autres : produit pris en vitrine, une portion est versée dans une barquette posée sur
---    une feuille sur le plateau, le produit retourne en vitrine.
+--  * fromage : produit entier déjà en main (choisi en vitrine), un couteau détache un morceau
+--    (« clac »), le fromage retourne en vitrine, le morceau est posé sur une feuille sur le plateau ;
+--  * pâtes, olives… : produit déjà en main, une portion est versée dans une barquette, posée sur une
+--    feuille sur le plateau, le produit retourne en vitrine.
 -- Le plateau s'enfonce, l'écran suit l'aiguille du mini-jeu puis affiche le poids validé ; la
--- portion est emballée (rabats) et le paquet rejoint le plateau tenu en bas de l'écran.
+-- portion est emballée (rabats) et le paquet revient dans la main.
 
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -21,6 +21,7 @@ local Held = require(script.Parent.Held)
 local Stations = require(script.Parent.Stations)
 local Gestures = require(script.Parent.Gestures)
 local Paper = require(script.Parent.Paper)
+local Placement = require(script.Parent.Placement)
 
 type Job = Util.Job
 type Visual = Util.Visual
@@ -68,10 +69,12 @@ local function makeTray(): Visual?
 	return Util.wrap(model, "Barquette")
 end
 
--- Pièce de pâte (raviolis : carré plat ; gnocchis : petite boule).
+-- Pièce versée (raviolis : carré plat ; gnocchis : petit cylindre ; olives : petite boule).
 local function makePiece(productId: string): Visual?
 	local color = Util.productColor(productId)
-	if productId == "gnocchis" then
+	if productId:find("olive") then
+		return Util.wrap(Util.part(Vector3.new(0.085, 0.085, 0.085), color, { Shape = Enum.PartType.Ball }), "Piece")
+	elseif productId == "gnocchis" then
 		return Util.wrap(Util.part(Vector3.new(0.1, 0.075, 0.075), color, { Shape = Enum.PartType.Cylinder }), "Piece")
 	end
 	return Util.wrap(Util.part(Vector3.new(0.12, 0.035, 0.12), color), "Piece")
@@ -80,11 +83,13 @@ end
 local function run(job: Job, productId: string, targetQty: number)
 	Util.cancel("greet")
 	local t0 = os.clock()
+	local token = Placement.lock("Balance")
 	Held.setTucked(true)
 	job:add(function()
 		Held.setTucked(false)
 		Arms.setTarget("Left", "action", nil)
 		Arms.setTarget("Right", "action", nil)
+		Placement.release(token)
 	end)
 	local scale = Stations.scale()
 	if scale then
@@ -109,7 +114,9 @@ local function run(job: Job, productId: string, targetQty: number)
 	end
 
 	local product = Products.Get(productId)
-	local packet = Held.take(productId)
+	-- Paquet déjà emballé (après la trancheuse) ? Sinon c'est le produit entier choisi en vitrine.
+	local inHand = Held.peek(productId)
+	local packet = if inHand and inHand.model.Name == "Paquet" then Held.take(productId) else nil
 	local delivered = false
 	local onPlate: Visual? = nil -- ce qui est pesé (paquet, quartier ou barquette)
 	local extras: { Visual } = {} -- pièces de pâtes
@@ -143,7 +150,7 @@ local function run(job: Job, productId: string, targetQty: number)
 		end
 
 		local cut: Visual? = nil
-		local fetched, src, release = Gestures.fetch(job, productId, nil)
+		local fetched, src, release, done = Gestures.fromHand(job, productId)
 		if not fetched or not release then
 			return
 		end
@@ -226,6 +233,7 @@ local function run(job: Job, productId: string, targetQty: number)
 			kv.model:Destroy()
 			conn:Disconnect()
 			Arms.setTarget("Left", "action", nil)
+			done()
 			Gestures.giveBack(job, whole, src)
 		else
 			-- Pâtes : la main gauche tient une barquette devant soi, la droite y verse une portion,
@@ -329,6 +337,7 @@ local function run(job: Job, productId: string, targetQty: number)
 				tilt = 1 - a
 			end, Util.easeInOut)
 			follow:Disconnect()
+			done()
 			Gestures.giveBack(job, whole, src)
 
 			-- feuille sur le plateau, puis la barquette dessus

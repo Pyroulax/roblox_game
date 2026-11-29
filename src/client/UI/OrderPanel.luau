@@ -1,6 +1,7 @@
 --!strict
 -- Panneau de la commande en cours (événement OrderUpdated) :
--- client, statut, barre de patience, prochaine action (hint), lignes avec étapes, total.
+-- client, étape (stage), barre de patience, ce qui est en main (holding), prochaine action (hint),
+-- lignes avec leur chaîne d'étapes (vitrine › trancheuse/balance › planche › sac), total.
 
 local TweenService = game:GetService("TweenService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -26,27 +27,55 @@ local function patienceColor(p: number): Color3
 	return C.Danger:Lerp(C.Warning, p / 0.5)
 end
 
-local function stepsText(item: any): string
+-- Texte de l'étape globale de la commande (OrderUpdated.stage, spec V1.3 §2).
+local STAGE_TEXT: { [string]: string } = {
+	Lines = "Préparation des articles",
+	Bag = "Articles prêts : prends un sac",
+	Fill = "Remplis le sac",
+	PlaceBag = "Pose le sac à côté du TPE",
+	WaitCustomer = "Le client vient payer",
+	ReadyToPay = "À encaisser au TPE",
+}
+
+-- Chaîne d'étapes d'une ligne : Vitrine › [Trancheuse › Balance] › Planche › Sac
+-- (choisi ✓, étapes ✓, posé ✓, dans le sac ✓) ; l'étape en cours est en gras.
+local function stepsText(item: any, bagStarted: boolean): string
 	local product = if type(item.productId) == "string" then Products.Get(item.productId) else nil
-	local takeStation = if product then product.takeStation else nil
+	local display = if product then (product :: any).display else nil
 	local steps = if type(item.steps) == "table" then item.steps else {}
 	local stepIndex = Theme.num(item.stepIndex, 1)
-	local parts = {}
+	local legacyDone = item.done == true and item.picked == nil -- serveur V1 : « done » sans champs V1.3
+
+	local chain: { { name: string, done: boolean } } = {}
+	table.insert(chain, { name = Theme.stepName("pick", display), done = item.picked == true or legacyDone or item.deposited == true or item.inBag == true })
 	for i, step in steps do
-		local name = Theme.stepName(tostring(step), takeStation)
-		if i < stepIndex or item.done == true then
-			table.insert(parts, string.format('<font color="%s">%s ✓</font>', Theme.hex(C.Anis), name))
-		elseif i == stepIndex and item.failed ~= true then
-			table.insert(parts, string.format("<b>%s</b>", name))
+		table.insert(chain, {
+			name = Theme.stepName(tostring(step), display),
+			done = i < stepIndex or legacyDone or item.deposited == true or item.inBag == true,
+		})
+	end
+	table.insert(chain, { name = Theme.stepName("deposit"), done = item.deposited == true or item.inBag == true or legacyDone })
+	if bagStarted or item.inBag == true then
+		table.insert(chain, { name = Theme.stepName("bag"), done = item.inBag == true })
+	end
+
+	local parts = {}
+	local currentFound = item.failed == true
+	for _, link in chain do
+		if link.done then
+			table.insert(parts, string.format('<font color="%s">%s ✓</font>', Theme.hex(C.Anis), link.name))
+		elseif not currentFound then
+			currentFound = true
+			table.insert(parts, string.format("<b>%s</b>", link.name))
 		else
-			table.insert(parts, string.format('<font color="%s">%s</font>', Theme.hex(C.InoxDark), name))
+			table.insert(parts, string.format('<font color="%s">%s</font>', Theme.hex(C.InoxDark), link.name))
 		end
 	end
 	return table.concat(parts, "  ›  ")
 end
 
 local function signature(order: any): string
-	local parts = {}
+	local parts = { tostring(order.stage), tostring(order.holding) }
 	if type(order.items) == "table" then
 		for _, item in order.items do
 			table.insert(parts, table.concat({
@@ -55,12 +84,28 @@ local function signature(order: any): string
 				tostring(item.stepIndex),
 				tostring(item.done),
 				tostring(item.failed),
+				tostring(item.picked),
+				tostring(item.deposited),
+				tostring(item.inBag),
 				tostring(item.actualQty),
 				tostring(item.linePrice),
 			}, ":"))
 		end
 	end
 	return table.concat(parts, "|")
+end
+
+-- Index de la ligne tenue en main (holding = productId) : première ligne de ce produit pas encore posée.
+local function heldLineIndex(order: any): number?
+	if type(order.holding) ~= "string" or order.holding == "bag" or type(order.items) ~= "table" then
+		return nil
+	end
+	for i, item in order.items do
+		if item.productId == order.holding and item.deposited ~= true and item.failed ~= true then
+			return i
+		end
+	end
+	return nil
 end
 
 function OrderPanel.new(gui: ScreenGui): OrderPanel
@@ -114,12 +159,29 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 	})
 	Theme.round(patienceFill)
 
+	-- Ce que le joueur tient (holding) : « En main : Salami » ou « Sac en main ».
+	local holdingLabel = Theme.label({
+		Name = "Holding",
+		BackgroundColor3 = C.CardHi,
+		BackgroundTransparency = 0,
+		FontFace = Theme.Font.Bold,
+		TextSize = 15,
+		RichText = true,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Size = UDim2.new(1, 0, 0, 26),
+		LayoutOrder = 4,
+		Visible = false,
+		Parent = root,
+	})
+	Theme.corner(holdingLabel, 8)
+	Theme.padding(holdingLabel, 0, 8)
+
 	local hintFrame: Frame = Theme.make("Frame", {
 		Name = "Hint",
 		BackgroundColor3 = C.Anis,
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-		LayoutOrder = 4,
+		LayoutOrder = 5,
 		Parent = root,
 	})
 	Theme.corner(hintFrame, 8)
@@ -139,7 +201,7 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1,
-		LayoutOrder = 5,
+		LayoutOrder = 6,
 		Parent = root,
 	})
 	Theme.vlist(lines, 6)
@@ -150,7 +212,7 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 		TextSize = 17,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		Size = UDim2.new(1, 0, 0, 22),
-		LayoutOrder = 6,
+		LayoutOrder = 7,
 		Parent = root,
 	})
 
@@ -166,17 +228,29 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 		if type(order.items) ~= "table" then
 			return
 		end
+		local stage = if type(order.stage) == "string" then order.stage else nil
+		local bagStarted = stage ~= nil and stage ~= "Lines"
+		local held = heldLineIndex(order)
 		for i, item in order.items do
+			local isHeld = i == held
 			local row: Frame = Theme.make("Frame", {
 				Name = "Line" .. i,
 				Size = UDim2.new(1, 0, 0, 0),
 				AutomaticSize = Enum.AutomaticSize.Y,
-				BackgroundTransparency = 1,
+				BackgroundColor3 = C.Card,
+				BackgroundTransparency = if isHeld then 0 else 1,
 				LayoutOrder = i,
 				Parent = lines,
 			})
+			if isHeld then
+				-- Ligne tenue en main : encadrée en vert anis.
+				Theme.corner(row, 8)
+				Theme.stroke(row, C.Anis, 1.5, 0)
+				Theme.padding(row, 4, 6)
+			end
 			local failed = item.failed == true
-			local done = item.done == true and not failed
+			local done = not failed
+				and (item.inBag == true or item.deposited == true or (item.done == true and item.picked == nil))
 			local dot: Frame = Theme.make("Frame", {
 				Name = "State",
 				BackgroundColor3 = if failed then C.Danger elseif done then C.Anis else C.CardHi,
@@ -206,7 +280,7 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 			local unit = if type(item.unit) == "string" then item.unit else "piece"
 			local name = if type(item.name) == "string" then item.name else tostring(item.productId)
 			Theme.label({
-				Text = Format.Quantity(unit, Theme.num(item.qty, 0)) .. " " .. name,
+				Text = Format.Quantity(unit, Theme.num(item.qty, 0)) .. " " .. name .. (if isHeld then "  ·  en main" else ""),
 				FontFace = Theme.Font.Bold,
 				TextSize = 16,
 				TextWrapped = true,
@@ -219,7 +293,7 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 			if failed then
 				detail = string.format('<font color="%s">Rupture de stock</font>', Theme.hex(C.Danger))
 			else
-				detail = stepsText(item)
+				detail = stepsText(item, bagStarted)
 				local extras = {}
 				if type(item.actualQty) == "number" and unit == "kg" then
 					table.insert(extras, "pesé : " .. Format.Quantity(unit, item.actualQty))
@@ -255,12 +329,28 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 		root.Visible = true
 		local customer = if type(order.customerName) == "string" then order.customerName else "Client"
 		title.Text = "Commande de " .. customer
-		if order.status == "ReadyToPay" then
-			status.Text = "À encaisser au TPE"
+		local stage = if type(order.stage) == "string" then order.stage else nil
+		if stage == "ReadyToPay" or order.status == "ReadyToPay" then
+			status.Text = STAGE_TEXT.ReadyToPay
 			status.TextColor3 = C.Anis
+		elseif stage and STAGE_TEXT[stage] then
+			status.Text = STAGE_TEXT[stage]
+			status.TextColor3 = if stage == "Lines" then C.Inox else C.OffWhite
 		else
 			status.Text = "En préparation"
 			status.TextColor3 = C.Inox
+		end
+
+		local holding = order.holding
+		if holding == "bag" then
+			holdingLabel.Visible = true
+			holdingLabel.Text = "Sac en main"
+		elseif type(holding) == "string" and holding ~= "" then
+			local p = Products.Get(holding)
+			holdingLabel.Visible = true
+			holdingLabel.Text = string.format('<font color="%s">En main :</font> %s', Theme.hex(C.Inox), if p then p.name else holding)
+		else
+			holdingLabel.Visible = false
 		end
 
 		local patience = math.clamp(Theme.num(order.patience, 1), 0, 1)

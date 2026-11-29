@@ -23,6 +23,13 @@
 - **Vitrines** : produits low-poly simples selon le stock en V1 ; modèles détaillés Blender plus tard.
 - **Sauvegarde** automatique (argent, jour, stock, prix).
 - **Monétisation** : aucune pour l'instant. **Interface** : français.
+- **Première personne** (V1.1). Modèles précis faits dans Blender.
+- **V1.3 (validé le 2026-11-29)** — détail dans `docs/specs/V1_3_SERVICE.md` :
+  - le joueur est placé et figé au poste pendant trancher / peser / prendre ; gros plan sur la vitrine pour choisir l'article, mauvais article = perte de satisfaction et de réputation ;
+  - une seule chose en main : poser l'article sur une planche de préparation avant d'en prendre un autre ; à la fin prendre un sac, y mettre les articles, le poser à côté du TPE ; le client vient au TPE et paie avec sa carte ;
+  - horaires : mardi–samedi 9h–13h et 16h–19h30, dimanche 9h–13h, lundi fermé ; 1 h de jeu = 1 min réelle ; mois = 2 semaines ;
+  - nouveaux produits : tapenades figue et basilic (vitrine charcuterie, côté droit vu du patron), olives provençales, tiramisu, vin et panettone (étagères, demandés rarement) ;
+  - visuel : meubles gris, porte de la cuisine marron, éclairage des vitrines atténué.
 
 ## 4. Lieux — la map (premier objectif)
 - Le commerce se trouve **dans une halle couverte (marché)**, **juste à droite de la poissonnerie** (stand bleu).

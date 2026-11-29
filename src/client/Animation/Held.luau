@@ -1,7 +1,9 @@
 --!strict
--- Articles terminés de la commande en cours, posés sur un petit plateau tenu en bas de l'écran
--- (espace caméra), un par ligne de commande (clé = productId). Les deux mains tiennent le plateau ;
--- quand une main est occupée par un geste, l'autre le tient seule et il s'abaisse un peu.
+-- UNE seule chose en main (spec V1.3 §2) : l'article de la ligne en cours (produit entier choisi en
+-- vitrine, paquet après trancheuse/balance, bocal, barquette…) ou le sac kraft (clé "bag").
+-- L'article est tenu par la main droite en bas à droite de l'écran (le sac pend par ses anses) ;
+-- quand un geste occupe les mains, il descend hors du champ (`setTucked`).
+-- `source` (facultatif) = exemplaire de vitrine d'où vient l'article, pour l'y rendre plus tard.
 
 local RunService = game:GetService("RunService")
 
@@ -11,226 +13,167 @@ local Arms = require(script.Parent.Arms)
 
 type Visual = Util.Visual
 
-type Item = {
-	productId: string,
-	visual: Visual,
-	localCF: CFrame, -- position lissée, relative au plateau
-}
-
 local Held = {}
 
-local TRAY_SIZE = Vector3.new(1.3, 0.05, 0.62)
-local TRAY_LOCAL = CFrame.new(0.05, -1.3, -2.15) * CFrame.Angles(math.rad(24), 0, 0)
-local TRAY_TUCKED = CFrame.new(0.05, -1.85, -1.9) * CFrame.Angles(math.rad(30), 0, 0)
-local SPACING = 0.42
-local FOLLOW_SPEED = 10
-local RENDER_NAME = "EpiHeldItems"
+local BAG_KEY = "bag"
+local ITEM_LOCAL = CFrame.new(0.34, -0.92, -1.7) * CFrame.Angles(math.rad(14), math.rad(-18), 0)
+local BAG_LOCAL = CFrame.new(0.42, -1.12, -1.55) * CFrame.Angles(0, math.rad(-20), 0)
+local TUCK_OFFSET = CFrame.new(0.15, -0.9, 0.25)
+local FOLLOW_SPEED = 12
+local RENDER_NAME = "EpiHeldItem"
 
-local items: { Item } = {}
-local bound = false
-local tray: Model? = nil
-local trayLocal = TRAY_TUCKED
-local trayAlpha = 0 -- 0 = caché sous l'écran, 1 = en place
+type Item = {
+	key: string,
+	visual: Visual,
+	source: any?,
+	localCF: CFrame, -- position lissée en espace caméra
+}
+
+local item: Item? = nil
 local tucked = false
+local tuckAlpha = 0
+local bound = false
 
-local function makeTray(): Model
-	local model = Instance.new("Model")
-	model.Name = "EpiPlateau"
-	local board = Util.part(TRAY_SIZE, Color3.fromRGB(30, 31, 34), { Name = "Fond" })
-	board.Material = Enum.Material.Wood
-	board.Parent = model
-	local rim = Util.part(Vector3.new(TRAY_SIZE.X, 0.08, 0.04), Color3.fromRGB(165, 196, 58), { Name = "Bord" })
-	rim.CFrame = CFrame.new(0, 0.05, TRAY_SIZE.Z / 2)
-	rim.Parent = model
-	local rimBack = rim:Clone()
-	rimBack.CFrame = CFrame.new(0, 0.05, -TRAY_SIZE.Z / 2)
-	rimBack.Parent = model
-	model.PrimaryPart = board
-	model.Parent = Util.visualsFolder()
-	return model
-end
-
-local function slotLocal(i: number, n: number, v: Visual): CFrame
-	local x = (i - (n + 1) / 2) * SPACING
-	return CFrame.new(x, TRAY_SIZE.Y / 2 + v.size.Y / 2, 0) * CFrame.Angles(0, -x * 0.35, 0)
-end
-
-local function trayGoal(): CFrame
-	return if tucked then TRAY_TUCKED else TRAY_LOCAL
-end
-
-local function trayWorld(): CFrame?
-	local cam = workspace.CurrentCamera
-	if not cam then
-		return nil
-	end
-	local hidden = TRAY_TUCKED * CFrame.new(0, -0.8, 0.2)
-	local cf = hidden:Lerp(trayLocal, trayAlpha)
-	return cam.CFrame * CFrame.new(Bob.offset()) * cf
+local function restLocal(it: Item): CFrame
+	local base = if it.key == BAG_KEY then BAG_LOCAL else ITEM_LOCAL
+	return base * TUCK_OFFSET:Lerp(CFrame.new(), 1 - tuckAlpha)
 end
 
 local function update(dt: number)
-	local goal = if #items > 0 then 1 else 0
-	trayAlpha += (goal - trayAlpha) * Util.smooth(dt, 8)
-	trayLocal = trayLocal:Lerp(trayGoal(), Util.smooth(dt, 6))
-	local base = trayWorld()
-	if not base then
+	local it = item
+	local cam = workspace.CurrentCamera
+	if not it or not cam then
 		return
 	end
-	if tray then
-		(tray :: Model):PivotTo(base)
-	end
-	local n = #items
-	local alpha = Util.smooth(dt, FOLLOW_SPEED)
-	for i, item in items do
-		item.localCF = item.localCF:Lerp(slotLocal(i, n, item.visual), alpha)
-		if item.visual.model.Parent then
-			Util.setCenter(item.visual, base * item.localCF)
-		end
-	end
-	if n == 0 and trayAlpha < 0.02 then
-		Held.unbind()
+	tuckAlpha += ((if tucked then 1 else 0) - tuckAlpha) * Util.smooth(dt, 9)
+	it.localCF = it.localCF:Lerp(restLocal(it), Util.smooth(dt, FOLLOW_SPEED))
+	if it.visual.model.Parent then
+		Util.setCenter(it.visual, cam.CFrame * CFrame.new(Bob.offset()) * it.localCF)
 	end
 end
 
--- Prises des mains sur les bords du plateau (paume vers le haut, doigts vers l'avant).
-local function handOnTray(side: Arms.Side): () -> CFrame?
-	return function(): CFrame?
-		if #items == 0 or trayAlpha < 0.3 then
-			return nil
-		end
-		local base = trayWorld()
-		if not base then
-			return nil
-		end
-		local sign = if side == "Right" then 1 else -1
-		local pos = base:PointToWorldSpace(Vector3.new(sign * (TRAY_SIZE.X / 2 - 0.05), -0.12, 0.08))
-		local fingers = base:VectorToWorldSpace(Vector3.new(-sign * 0.35, 0, -1))
-		local palm = base.UpVector
-		return Arms.grip(pos, fingers, palm)
+-- Prise de la main droite : sous l'article (paume vers le haut), ou aux anses du sac.
+local function rightHand(): CFrame?
+	local it = item
+	local cam = workspace.CurrentCamera
+	if not it or not cam or tuckAlpha > 0.6 then
+		return nil
 	end
+	local c = Util.getCenter(it.visual)
+	local look = cam.CFrame.LookVector
+	if it.key == BAG_KEY then
+		local top = c.Position + Vector3.new(0, it.visual.size.Y / 2 + 0.05, 0)
+		return Arms.grip(top, -Vector3.yAxis + look * 0.3, -cam.CFrame.RightVector)
+	end
+	local under = c.Position - Vector3.new(0, it.visual.size.Y / 2 + 0.1, 0) + cam.CFrame.RightVector * 0.05
+	return Arms.grip(under, look - Vector3.new(0, 0.2, 0), Vector3.yAxis)
 end
 
-function Held.bind()
+local function bind()
 	if bound then
 		return
 	end
 	bound = true
-	if not tray or not (tray :: Model).Parent then
-		tray = makeTray()
-	end
 	RunService:BindToRenderStep(RENDER_NAME, Enum.RenderPriority.Camera.Value + 2, function(dt)
 		local ok, err = pcall(update, dt)
 		if not ok then
-			Util.debugWarn("plateau", err)
+			Util.debugWarn("article tenu", err)
 		end
 	end)
-	Arms.setTarget("Left", "hold", handOnTray("Left"))
-	Arms.setTarget("Right", "hold", handOnTray("Right"))
+	Arms.setTarget("Right", "hold", rightHand)
 end
 
-function Held.unbind()
+local function unbind()
 	if not bound then
 		return
 	end
 	bound = false
 	RunService:UnbindFromRenderStep(RENDER_NAME)
-	Arms.clearLayer("hold")
-	if tray then
-		(tray :: Model):Destroy()
-		tray = nil
-	end
-	trayAlpha = 0
+	Arms.setTarget("Right", "hold", nil)
 end
 
-local function indexOf(productId: string): number?
-	for i, item in items do
-		if item.productId == productId then
-			return i
-		end
+-- Tient `visual` (remplace ce qui était tenu). Le visuel glisse depuis sa position actuelle.
+function Held.add(key: string, visual: Visual, source: any?)
+	local old = item
+	if old and old.visual ~= visual then
+		Util.destroy(old.visual)
 	end
-	return nil
+	if key ~= BAG_KEY then
+		Util.fit(visual, Util.HELD_MAX_DIM)
+	end
+	local cam = workspace.CurrentCamera
+	local start = if cam then cam.CFrame:ToObjectSpace(Util.getCenter(visual)) else ITEM_LOCAL
+	item = { key = key, visual = visual, source = source, localCF = start }
+	bind()
 end
 
--- Ajoute (ou remplace) l'article d'une ligne. Le visuel glisse depuis sa position actuelle.
-function Held.add(productId: string, visual: Visual)
-	local existing = indexOf(productId)
-	if existing then
-		local old = table.remove(items, existing)
-		if old and old.visual ~= visual then
-			Util.destroy(old.visual)
-		end
-	end
-	Util.fit(visual, Util.HELD_MAX_DIM)
-	Held.bind()
-	local base = trayWorld()
-	local start = if base then base:ToObjectSpace(Util.getCenter(visual)) else CFrame.new()
-	table.insert(items, { productId = productId, visual = visual, localCF = start })
+function Held.current(): string?
+	return if item then item.key else nil
 end
 
-function Held.has(productId: string): boolean
-	return indexOf(productId) ~= nil
+function Held.has(key: string): boolean
+	return item ~= nil and item.key == key
+end
+
+-- Visuel tenu (sans le retirer).
+function Held.peek(key: string?): Visual?
+	local it = item
+	if not it or (key ~= nil and it.key ~= key) then
+		return nil
+	end
+	return it.visual
 end
 
 function Held.count(): number
-	return #items
-end
-
-function Held.take(productId: string): Visual?
-	local i = indexOf(productId)
-	if not i then
-		return nil
-	end
-	local item = table.remove(items, i)
-	return if item then item.visual else nil
-end
-
-function Held.takeAll(): { Visual }
-	local out = {}
-	for _, item in items do
-		table.insert(out, item.visual)
-	end
-	table.clear(items)
-	return out
-end
-
-function Held.remove(productId: string)
-	Util.destroy(Held.take(productId))
+	return if item then 1 else 0
 end
 
 function Held.productIds(): { string }
-	local out = {}
-	for _, item in items do
-		table.insert(out, item.productId)
+	return if item then { item.key } else {}
+end
+
+-- Retire l'article tenu (sans le détruire). `key` nil = quel qu'il soit.
+function Held.take(key: string?): (Visual?, any?)
+	local it = item
+	if not it or (key ~= nil and it.key ~= key) then
+		return nil, nil
 	end
-	return out
+	item = nil
+	unbind()
+	return it.visual, it.source
+end
+
+function Held.remove(key: string?)
+	local v, source = Held.take(key)
+	Util.destroy(v)
+	if source and type(source.show) == "function" then
+		pcall(source.show)
+	end
 end
 
 function Held.clear()
-	for _, v in Held.takeAll() do
-		Util.destroy(v)
-	end
+	Held.remove(nil)
 end
 
--- Abaisse le plateau (une main est occupée par un geste).
 function Held.setTucked(on: boolean)
 	tucked = on
 end
 
--- Emplacement monde où arrivera un nouvel article (pour les trajectoires).
+-- Repère monde où se tient un article (pour les trajectoires vers la main).
 function Held.nextSlotWorld(v: Visual?): CFrame?
 	local cam = workspace.CurrentCamera
 	if not cam then
 		return nil
 	end
-	local base = trayWorld()
-	if not base or trayAlpha < 0.5 then
-		base = cam.CFrame * TRAY_LOCAL
-	end
-	local n = #items + 1
-	local x = (n - 1) / 2 * SPACING -- le nouvel article est le dernier de la rangée
-	local h = if v then v.size.Y / 2 else 0.15
-	return (base :: CFrame) * CFrame.new(x, TRAY_SIZE.Y / 2 + h, 0)
+	local _ = v
+	return cam.CFrame * ITEM_LOCAL
 end
+
+function Held.bagSlotWorld(): CFrame?
+	local cam = workspace.CurrentCamera
+	return if cam then cam.CFrame * BAG_LOCAL else nil
+end
+
+Held.BAG_KEY = BAG_KEY
 
 return Held

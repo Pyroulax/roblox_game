@@ -1,13 +1,13 @@
 --!strict
 -- TRANCHER (MiniGameStart slice -> ActionPlayed slice)
---  1. la main va chercher le produit entier en vitrine (copie locale, l'exemplaire est masqué) ;
+--  1. le produit entier déjà en main (choisi en vitrine, V1.3) est pris à deux mains ;
 --  2. tenu à deux mains, il est posé sur le chariot contre la butée ; la main gauche pose une feuille
 --     de papier boucher sur le plan de travail, côté opérateur ;
 --  3. pendant le mini-jeu : la main droite pousse la poignée, le chariot fait des allers-retours avec
 --     le produit, la lame tourne ; à chaque passage une tranche se détache au bord de la lame, la main
 --     gauche la recueille et la pose sur la feuille (pile légèrement décalée) ; le produit raccourcit ;
 --  4. au résultat : dernières tranches, le produit retourne en vitrine, la feuille se plie (rabats)
---     et devient un paquet qui rejoint le plateau tenu en bas de l'écran.
+--     et devient un paquet qui revient dans la main.
 
 local RunService = game:GetService("RunService")
 
@@ -17,6 +17,7 @@ local Held = require(script.Parent.Held)
 local Stations = require(script.Parent.Stations)
 local Gestures = require(script.Parent.Gestures)
 local Paper = require(script.Parent.Paper)
+local Placement = require(script.Parent.Placement)
 
 type Job = Util.Job
 type Visual = Util.Visual
@@ -84,11 +85,13 @@ end
 
 local function run(job: Job, productId: string)
 	Util.cancel("greet")
+	local token = Placement.lock("Trancheuse")
 	Held.setTucked(true)
 	job:add(function()
 		Held.setTucked(false)
 		Arms.setTarget("Left", "action", nil)
 		Arms.setTarget("Right", "action", nil)
+		Placement.release(token)
 	end)
 
 	local slicer = Stations.slicer()
@@ -96,13 +99,13 @@ local function run(job: Job, productId: string)
 		job:add(slicer.restore)
 	end
 
-	-- 1. Produit entier depuis la vitrine
-	local product, src, release = Gestures.fetch(job, productId, nil)
+	-- 1. Produit entier : celui déjà en main (choisi en vitrine), amené à deux mains
+	local product, src, release, done = Gestures.fromHand(job, productId)
 	if not product or not release then
 		return
 	end
 	local v = product :: Visual
-	if not job:wait(0.25) then
+	if not job:wait(0.2) then
 		return
 	end
 
@@ -112,6 +115,7 @@ local function run(job: Job, productId: string)
 			return
 		end
 		release()
+		done()
 		Gestures.giveBack(job, v, src)
 		local packet = Util.packetVisual(productId)
 		if packet then
@@ -304,7 +308,8 @@ local function run(job: Job, productId: string)
 	Arms.setTarget("Right", "action", nil)
 	Arms.setTarget("Left", "action", nil)
 
-	-- 4a. Le produit retourne en vitrine
+	-- 4a. Le produit entier retourne en vitrine
+	done()
 	Gestures.giveBack(job, v, src)
 	sl.restore()
 	if result.success == false or not job.alive then

@@ -1,6 +1,7 @@
 --!strict
--- HUD : jour/mois, phase, horloge, argent, réputation, clients en attente,
--- avertissement de sauvegarde, et boutons d'action (Ouvrir la boutique, Journée suivante, Tablette).
+-- HUD : jour de la semaine/jour/mois, phase (dont Pause de midi), horloge, horaires du jour, argent,
+-- réputation, clients en attente, avertissement de sauvegarde, et boutons d'action
+-- (Ouvrir la boutique / Rouvrir à 16h, Journée suivante, Tablette).
 
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
@@ -8,6 +9,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Format = require(Shared:WaitForChild("Format") :: ModuleScript)
+local GameConfig = require(Shared:WaitForChild("Config"):WaitForChild("GameConfig") :: ModuleScript) :: any
 
 local Theme = require(script.Parent.Theme)
 local C = Theme.Colors
@@ -16,9 +18,42 @@ local PHASES: { [string]: { text: string, color: Color3 } } = {
 	Preparation = { text = "Préparation", color = C.Inox },
 	Ouvert = { text = "Ouvert", color = C.Anis },
 	Fermeture = { text = "Fermeture", color = C.Warning },
+	Pause = { text = "Pause", color = C.Pause },
 	Bilan = { text = "Bilan", color = C.Inox },
 	Faillite = { text = "Faillite", color = C.Danger },
 }
+
+-- Nom du jour : snapshot.weekdayName, sinon calcul depuis GameConfig.Time (spec V1.3 §4).
+local function weekdayNameOf(weekday: any, day: number): string
+	local T = GameConfig.Time
+	local names = if type(T) == "table" and type(T.WeekdayNames) == "table" then T.WeekdayNames else nil
+	if not names then
+		return ""
+	end
+	local wd = if type(weekday) == "number"
+		then weekday
+		else ((Theme.num(T.FirstWeekday, 1) - 1 + day - 1) % 7) + 1
+	return names[wd] or ""
+end
+
+-- Plages d'ouverture -> "9h–13h · 16h–19h30" ; "" si fermé ; nil si la donnée est absente.
+-- Accepte { {début, fin}, … } ou { {from=, to=}, … } / { {open=, close=}, … }.
+local function rangesText(ranges: any): string?
+	if type(ranges) ~= "table" then
+		return nil
+	end
+	local parts = {}
+	for _, r in ranges do
+		if type(r) == "table" then
+			local a = r[1] or r.from or r.open or r.start
+			local b = r[2] or r.to or r.close or r["end"]
+			if type(a) == "number" and type(b) == "number" then
+				table.insert(parts, Theme.hourText(a) .. "–" .. Theme.hourText(b))
+			end
+		end
+	end
+	return table.concat(parts, " · ")
+end
 
 export type Handlers = {
 	toggleTablet: () -> (),
@@ -111,12 +146,30 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 	Theme.round(repFill)
 	local _, waitLabel = chip(chipsRow, "Waiting", 6)
 
+	-- Horaires du jour (openRanges du snapshot), sous les pastilles.
+	local scheduleLabel = Theme.label({
+		Name = "Schedule",
+		Size = UDim2.new(0, 0, 0, 24),
+		AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundColor3 = C.Black,
+		BackgroundTransparency = 0.25,
+		FontFace = Theme.Font.Medium,
+		TextSize = 15,
+		RichText = true,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		LayoutOrder = 2,
+		Visible = false,
+		Parent = topColumn,
+	})
+	Theme.corner(scheduleLabel, 8)
+	Theme.padding(scheduleLabel, 0, 10)
+
 	local warning: Frame = Theme.make("Frame", {
 		Name = "PersistenceWarning",
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundColor3 = C.Warning,
-		LayoutOrder = 2,
+		LayoutOrder = 3,
 		Visible = false,
 		Parent = topColumn,
 	})
@@ -160,7 +213,8 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 
 	-- En première personne la souris est verrouillée : chaque bouton a aussi une touche (affichée au clavier).
 	local kb = UserInputService.KeyboardEnabled
-	local openBtn = Theme.button(if kb then "Ouvrir la boutique (O)" else "Ouvrir la boutique", "primary", { Name = "OpenShop", LayoutOrder = 1, Visible = false, Parent = actions })
+	local keyO = if kb then " (O)" else ""
+	local openBtn = Theme.button("Ouvrir la boutique" .. keyO, "primary", { Name = "OpenShop", LayoutOrder = 1, Visible = false, Parent = actions })
 	local nextBtn = Theme.button(if kb then "Journée suivante (N)" else "Journée suivante", "primary", { Name = "NextDay", LayoutOrder = 2, Visible = false, Parent = actions })
 	local reportBtn = Theme.button(if kb then "Voir le bilan (B)" else "Voir le bilan", "secondary", { Name = "DayReport", LayoutOrder = 3, Visible = false, Parent = actions })
 	local tabletBtn = Theme.button(if kb then "Tablette (T)" else "Tablette", "secondary", { Name = "Tablet", LayoutOrder = 4, Parent = actions })
@@ -196,14 +250,29 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 	local function update(s: Theme.Snapshot)
 		local day = Theme.num(s.day, 1)
 		local dpm = Theme.num(s.daysPerMonth, 1)
-		local dayInMonth = Theme.num(s.dayInMonth, 1)
 		local monthNumber = if type(s.month) == "number" then s.month else math.floor((day - 1) / math.max(dpm, 1)) + 1
-		dayLabel.Text = string.format("Jour %d · Mois %d (%d/%d)", day, monthNumber, dayInMonth, dpm)
+		local weekdayName = if type(s.weekdayName) == "string" then s.weekdayName else weekdayNameOf(s.weekday, day)
+		dayLabel.Text = string.format("%sJour %d · Mois %d", if weekdayName ~= "" then weekdayName .. " · " else "", day, monthNumber)
 
 		local phase = if type(s.phase) == "string" then s.phase else ""
 		local info = PHASES[phase]
 		phaseLabel.Text = if info then info.text else phase
 		phaseChip.BackgroundColor3 = if info then info.color else C.Inox
+
+		-- Horaires du jour ; en pause, l'heure de réouverture est mise en avant.
+		local ranges = rangesText(s.openRanges)
+		if ranges == nil then
+			scheduleLabel.Visible = false
+		else
+			scheduleLabel.Visible = true
+			scheduleLabel.Text = if ranges == "" then "Fermé aujourd'hui" else "Horaires : " .. ranges
+		end
+		local reopen = if type(s.nextOpenMinute) == "number" then Theme.hourText(s.nextOpenMinute) else nil
+		if phase == "Pause" then
+			openBtn.Text = (if reopen then "Rouvrir à " .. reopen else "Rouvrir la boutique") .. keyO
+		else
+			openBtn.Text = "Ouvrir la boutique" .. keyO
+		end
 
 		clockLabel.Text = Format.Clock(Theme.num(s.clock, 480))
 
@@ -223,7 +292,7 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 
 		warning.Visible = s.persistence == false
 
-		openBtn.Visible = phase == "Preparation"
+		openBtn.Visible = phase == "Preparation" or phase == "Pause"
 		nextBtn.Visible = phase == "Bilan"
 		reportBtn.Visible = phase == "Bilan"
 	end

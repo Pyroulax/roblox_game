@@ -364,8 +364,8 @@ local function updateHandLight(visible: boolean)
 	if not handLight then
 		local p = Util.part(Vector3.new(0.1, 0.1, 0.1), Color3.new(1, 1, 1), { Name = "EpiLumiereMains", Transparency = 1 })
 		local light = Instance.new("PointLight")
-		light.Range = 3.5
-		light.Brightness = 0.8
+		light.Range = 2.2 -- V1.3 : « éclairage trop puissant » → luminosité ÷ 2,6, portée réduite
+		light.Brightness = 0.3
 		light.Color = Color3.fromRGB(255, 244, 228)
 		light.Shadows = false
 		light.Parent = p

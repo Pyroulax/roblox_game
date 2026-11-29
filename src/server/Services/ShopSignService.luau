@@ -18,6 +18,7 @@ local prompt: ProximityPrompt? = nil
 local LOOKS = {
 	Preparation = { text = "FERMÉ", color = Color3.fromRGB(200, 55, 50), action = "Ouvrir la boutique" },
 	Ouvert = { text = "OUVERT", color = Color3.fromRGB(120, 170, 50), action = nil },
+	Pause = { text = "PAUSE", color = Color3.fromRGB(230, 170, 40), action = "Rouvrir" }, -- texte complété : « Rouvrir à 16h »
 	Fermeture = { text = "FERMETURE", color = Color3.fromRGB(220, 150, 40), action = nil },
 	Bilan = { text = "FERMÉ", color = Color3.fromRGB(200, 55, 50), action = "Journée suivante" },
 	Faillite = { text = "FAILLITE", color = Color3.fromRGB(90, 90, 95), action = nil },
@@ -73,7 +74,7 @@ local function build()
 			return
 		end
 		local ok, message
-		if ShopState.phase == "Preparation" then
+		if ShopState.phase == "Preparation" or ShopState.phase == "Pause" then
 			ok, message = TimeService.StartDay(player)
 		elseif ShopState.phase == "Bilan" then
 			ok, message = TimeService.NextDay(player)
@@ -95,14 +96,24 @@ local function refresh()
 	local look = LOOKS[ShopState.phase] or LOOKS.Preparation
 	label.Text = look.text
 	label.TextColor3 = look.color
-	prompt.Enabled = look.action ~= nil and ShopState.owner ~= nil
-	prompt.ActionText = look.action or ""
+	local action = look.action
+	if ShopState.phase == "Pause" then
+		-- « Rouvrir à 16h » (heure de la plage suivante, minutes affichées si non nulles)
+		local nextOpen = ShopState.NextOpenMinute()
+		if nextOpen then
+			local h, m = math.floor(nextOpen / 60), math.floor(nextOpen % 60)
+			action = "Rouvrir à " .. h .. "h" .. (if m > 0 then string.format("%02d", m) else "")
+		end
+	end
+	prompt.Enabled = action ~= nil and ShopState.owner ~= nil
+	prompt.ActionText = action or ""
 end
 
 function ShopSignService.Init()
 	build()
 	ShopState.PhaseChanged:Connect(refresh)
 	ShopState.OwnerChanged:Connect(refresh)
+	ShopState.DataReplaced:Connect(refresh)
 	refresh()
 end
 

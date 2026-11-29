@@ -25,8 +25,8 @@ type Shelf = {
 	maxHeight: number, -- hauteur utilisable au-dessus de y (vitre / tablette supérieure)
 }
 local SHELVES: { [string]: Shelf } = {
-	Etalage_Gauche = { xMin = 15, xMax = 26.6, y = 2.85, z = -20.6, labelZ = -19.05, labelFace = Enum.NormalId.Back, slots = 5, depth = 1.8, maxHeight = 1.3 },
-	Etalage_Droit = { xMin = 29.7, xMax = 42, y = 2.85, z = -20.6, labelZ = -19.05, labelFace = Enum.NormalId.Back, slots = 7, depth = 1.8, maxHeight = 1.3 },
+	Etalage_Gauche = { xMin = 15, xMax = 26.6, y = 2.85, z = -20.6, labelZ = -19.05, labelFace = Enum.NormalId.Back, slots = 8, depth = 1.8, maxHeight = 1.3 },
+	Etalage_Droit = { xMin = 29.7, xMax = 42, y = 2.85, z = -20.6, labelZ = -19.05, labelFace = Enum.NormalId.Back, slots = 8, depth = 1.8, maxHeight = 1.3 },
 	Etageres_Murales = { xMin = 16.6, xMax = 43.6, y = 4.6, z = -30.2, labelZ = -29.62, labelFace = Enum.NormalId.Back, slots = 2, depth = 0.9, maxHeight = 1.3 },
 }
 
@@ -35,6 +35,14 @@ local REFRESH_DEBOUNCE = 0.1
 local SLOT_FILL = 0.85 -- fraction de la largeur d'un emplacement utilisée (marge entre produits)
 local MAX_SLOT_WIDTH = 3 -- studs : les grands emplacements (étagère murale) restent compacts
 local MIN_COPY_SCALE_RATIO = 0.6 -- en dessous (vs 1 exemplaire), on montre moins d'exemplaires
+
+-- V1.3 : nombre d'emplacements par vitrine fourni par Products.DisplaySlots (8/8/2).
+for name, shelf in SHELVES do
+	local n = (Products.DisplaySlots :: any)[name]
+	if type(n) == "number" and n >= 1 then
+		shelf.slots = n
+	end
+end
 
 local DisplayService = {}
 
@@ -113,10 +121,19 @@ local function buildShape(model: Model, p: Product, base: Vector3, count: number
 			part(model, "Garniture", Enum.PartType.Block, Vector3.new(1.15, 0.1, 0.85),
 				CFrame.new(base + offset + Vector3.new(0, 0.33, 0)), color)
 		end
+	elseif p.category == "Cave" then
+		-- bouteilles : corps + goulot (repli V1.3)
+		for i = 1, count do
+			local pos = base + Vector3.new((i - 2) * 0.4, 0, 0)
+			part(model, "Bouteille", Enum.PartType.Cylinder, Vector3.new(0.8, 0.32, 0.32),
+				VERTICAL + pos + Vector3.new(0, 0.4, 0), color, Enum.Material.Glass)
+			part(model, "Goulot", Enum.PartType.Cylinder, Vector3.new(0.35, 0.12, 0.12),
+				VERTICAL + pos + Vector3.new(0, 0.97, 0), color, Enum.Material.Glass)
+		end
 	else
 		-- pots (tapenade) : corps sombre + couvercle
 		for i = 1, count do
-			local pos = base + Vector3.new((i - 2) * 0.6, 0, 0)
+			local pos = base + Vector3.new((i - 2) * 0.46, 0, 0) -- V1.3 : 8 emplacements, plus serrés
 			part(model, "Pot", Enum.PartType.Cylinder, Vector3.new(0.55, 0.45, 0.45),
 				VERTICAL + pos + Vector3.new(0, 0.275, 0), color, Enum.Material.Glass)
 			part(model, "Couvercle", Enum.PartType.Cylinder, Vector3.new(0.1, 0.47, 0.47),
@@ -222,7 +239,7 @@ local function buildFromTemplate(model: Model, template: Model, base: Vector3, s
 end
 
 local function buildLabel(model: Model, p: Product, base: Vector3, shelf: Shelf, price: number)
-	local size = Vector3.new(1.5, 0.55, 0.05)
+	local size = Vector3.new(1.35, 0.55, 0.05) -- V1.3 : emplacements de 1,45 stud
 	local y = shelf.y + 0.3
 	local label = part(model, "Etiquette", Enum.PartType.Block, size,
 		CFrame.new(base.X, y, shelf.labelZ), Color3.fromRGB(30, 31, 34))

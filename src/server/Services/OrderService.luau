@@ -1,5 +1,6 @@
 --!strict
--- Service d'une commande (spec §4) : postes et prompts, jetons de mini-jeu, étapes,
+-- Service d'une commande (spec V1 §4, V1.1 §3, V1.3 §2) : postes et prompts, jetons de mini-jeu,
+-- préparation « une seule chose en main » (choisir -> trancher/peser -> poser -> sac -> TPE),
 -- validation serveur, paiement, satisfaction, réputation.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -20,32 +21,44 @@ type Customer = CustomerService.Customer
 
 local MG = GameConfig.MiniGames
 local REP = GameConfig.Reputation
+local SERVICE = GameConfig.Service
 
-local STATION_PROMPT_DISTANCE = 10 -- V1.1 première personne : on vise l'objet, un peu plus de marge (V1 : 8)
+local STATION_PROMPT_DISTANCE = 10 -- première personne : on vise l'objet (V1 : 8)
 local TRIGGER_DISTANCE_MARGIN = 4 -- tolérance serveur au déclenchement d'un prompt (latence)
 local MIN_MINIGAME_SECONDS = 0.25 -- un résultat plus rapide est refusé (anti-triche simple)
 local ORDER_REFRESH_INTERVAL = 1 -- s : envoi périodique de OrderUpdated (patience)
+local MAX_ID_LENGTH = 64
 
 type Line = {
 	productId: string,
 	name: string,
 	unit: string,
+	display: string,
 	qty: number,
 	steps: { string },
 	stepIndex: number,
-	done: boolean,
-	failed: boolean,
+	picked: boolean, -- choisi en vitrine
+	done: boolean, -- étapes terminées et stock consommé
+	failed: boolean, -- rupture de stock
+	deposited: boolean, -- posé sur la planche de préparation
+	inBag: boolean,
 	actualQty: number?,
 	linePrice: number?,
 	sliceScore: number?,
 	weighScore: number?,
+	penalty: number, -- satisfaction retirée par les mauvais choix en vitrine
 }
+
+export type Stage = "Lines" | "Bag" | "Fill" | "PlaceBag" | "WaitCustomer" | "ReadyToPay"
 
 type Order = {
 	player: Player,
 	customer: Customer,
 	lines: { Line },
-	status: "Preparation" | "ReadyToPay",
+	holdingLine: number?, -- index de la ligne tenue en main
+	holdingBag: boolean,
+	bagPlaced: boolean,
+	customerAtTpe: boolean,
 }
 
 type Pending = {
@@ -55,14 +68,13 @@ type Pending = {
 	station: string,
 	lineIndex: number?,
 	targetQty: number?,
+	options: { [string]: boolean }?,
 	startedAt: number,
 }
 
 type Station = {
 	name: string,
 	objectText: string,
-	actionText: string,
-	step: string, -- "slice" | "weigh" | "take" | "pay"
 	getPosition: () -> Vector3?,
 	anchor: Part?,
 	prompt: ProximityPrompt?,
@@ -73,14 +85,21 @@ local OrderService = {}
 local currentOrder: Order? = nil
 local pending: Pending? = nil
 local stations: { [string]: Station } = {}
-local stationOrder = { "Trancheuse", "Balance", "Etalage_Droit", "Etageres_Murales", "TPE" }
+local stationOrder = {
+	"Etalage_Gauche", "Etalage_Droit", "Etageres_Murales", "Trancheuse", "Balance", "Preparation", "PileSacs", "TPE",
+}
 
-local STEP_STATION = { slice = "Trancheuse", weigh = "Balance" }
-local STATION_LABEL = {
+local STEP_STATION: { [string]: string } = { slice = "Trancheuse", weigh = "Balance" }
+local STEP_VERB: { [string]: string } = { slice = "tranche", weigh = "pèse" }
+local DISPLAY_STATIONS: { [string]: boolean } = { Etalage_Gauche = true, Etalage_Droit = true, Etageres_Murales = true }
+local STATION_LABEL: { [string]: string } = {
+	Etalage_Gauche = "Vitrine gauche",
+	Etalage_Droit = "Vitrine droite",
+	Etageres_Murales = "Étagère",
 	Trancheuse = "Trancheuse",
 	Balance = "Balance",
-	Etalage_Droit = "Vitrine",
-	Etageres_Murales = "Étagère",
+	Preparation = "Planche",
+	PileSacs = "Pile de sacs",
 	TPE = "TPE",
 }
 
@@ -104,7 +123,6 @@ local function boundsOf(inst: Instance?): (CFrame?, Vector3?)
 	return nil, nil
 end
 
--- Position relative au centre de la boîte englobante (décalages tirés des repères de la spec §4).
 local function findPath(path: { string }): Instance?
 	local inst: Instance? = boutique()
 	for _, name in path do
@@ -113,7 +131,7 @@ local function findPath(path: { string }): Instance?
 	return inst
 end
 
--- Repère optionnel fourni par le modèle (V1.1 : Attachment `Pose` de la Balance, `Fente` du TPE).
+-- Repère optionnel fourni par le modèle (Attachment `Pose` de la Balance, `Fente` du TPE).
 local function attachmentPosition(inst: Instance?, attachmentName: string?): Vector3?
 	if not inst or not attachmentName then
 		return nil
@@ -126,8 +144,9 @@ local function attachmentPosition(inst: Instance?, attachmentName: string?): Vec
 end
 
 -- Position du poste : l'Attachment nommé s'il existe (+ attachOffset), sinon le centre de la
--- boîte englobante du modèle (+ bboxOffset). Aucune dépendance aux noms des pièces internes.
-local function relativeTo(path: { string }, bboxOffset: Vector3, attachmentName: string?, attachOffset: Vector3?): () -> Vector3?
+-- boîte englobante du modèle (+ bboxOffset), sinon le point `look` de GameConfig.Stations.
+-- Aucune dépendance aux noms des pièces internes.
+local function relativeTo(name: string, path: { string }, bboxOffset: Vector3, attachmentName: string?, attachOffset: Vector3?): () -> Vector3?
 	return function()
 		local inst = findPath(path)
 		local attachPos = attachmentPosition(inst, attachmentName)
@@ -138,34 +157,26 @@ local function relativeTo(path: { string }, bboxOffset: Vector3, attachmentName:
 		if ok and cf then
 			return cf.Position + bboxOffset
 		end
-		return nil
+		local cfg = (GameConfig.Stations :: any)[name]
+		return if cfg then cfg.look else nil
 	end
 end
 
 local function defineStations()
-	stations.Trancheuse = {
-		name = "Trancheuse", objectText = "Trancheuse", actionText = "Trancher", step = "slice",
-		getPosition = relativeTo({ "Trancheuse" }, Vector3.zero),
-	}
-	stations.Balance = {
-		-- bbox ≈ (28.1, 2.3, -20) -> ancre côté personnel ≈ (28.2, 3.6, -22.8)
-		name = "Balance", objectText = "Balance", actionText = "Peser", step = "weigh",
-		getPosition = relativeTo({ "Balance" }, Vector3.new(0.1, 1.3, -2.8), "Pose", Vector3.new(0, 0.3, 0)),
-	}
-	stations.Etalage_Droit = {
-		-- bbox ≈ (35.8, 2.5, -21.5) -> ancre côté personnel ≈ (36, 3.5, -23.5)
-		name = "Etalage_Droit", objectText = "Vitrine", actionText = "Prendre", step = "take",
-		getPosition = relativeTo({ "Etalage_Droit" }, Vector3.new(0.2, 1.0, -2.0)),
-	}
-	stations.Etageres_Murales = {
-		-- bbox ≈ (30.1, 7, -30.2) -> ancre ≈ (30, 5, -29.5)
-		name = "Etageres_Murales", objectText = "Étagère", actionText = "Prendre", step = "take",
-		getPosition = relativeTo({ "Etageres_Murales" }, Vector3.new(-0.1, -2.0, 0.7)),
-	}
-	stations.TPE = {
-		name = "TPE", objectText = "TPE", actionText = "Encaisser", step = "pay",
-		getPosition = relativeTo({ "Tonneau_Entree", "TPE" }, Vector3.zero, "Fente", Vector3.zero),
-	}
+	local function def(name: string, objectText: string, getPosition: () -> Vector3?)
+		stations[name] = { name = name, objectText = objectText, getPosition = getPosition }
+	end
+	def("Trancheuse", "Trancheuse", relativeTo("Trancheuse", { "Trancheuse" }, Vector3.zero))
+	-- bbox V1 ≈ (28.1, 2.3, -20) -> ancre côté personnel ≈ (28.2, 3.6, -22.8)
+	def("Balance", "Balance", relativeTo("Balance", { "Balance" }, Vector3.new(0.1, 1.3, -2.8), "Pose", Vector3.new(0, 0.3, 0)))
+	-- vitrines : ancre côté personnel (≈ 2 studs derrière le centre, au-dessus du plan de travail)
+	def("Etalage_Gauche", "Vitrine gauche", relativeTo("Etalage_Gauche", { "Etalage_Gauche" }, Vector3.new(0.2, 1.0, -2.0)))
+	def("Etalage_Droit", "Vitrine droite", relativeTo("Etalage_Droit", { "Etalage_Droit" }, Vector3.new(0.2, 1.0, -2.0)))
+	-- bbox ≈ (30.1, 7, -30.2) -> ancre ≈ (30, 5, -29.5)
+	def("Etageres_Murales", "Étagère", relativeTo("Etageres_Murales", { "Etageres_Murales" }, Vector3.new(-0.1, -2.0, 0.7)))
+	def("Preparation", "Planche", relativeTo("Preparation", { "Planche_Preparation" }, Vector3.new(0, 0.3, 0)))
+	def("PileSacs", "Sacs", relativeTo("PileSacs", { "PileSacs" }, Vector3.new(0, 0.3, 0)))
+	def("TPE", "TPE", relativeTo("TPE", { "Tonneau_Entree", "TPE" }, Vector3.zero, "Fente", Vector3.zero))
 end
 
 -- Replace les ancres (appelé aussi quand le tonneau, qui porte le TPE, est déplacé).
@@ -204,42 +215,109 @@ local function playerNear(player: Player, pos: Vector3?, maxDistance: number): b
 	return (root.Position - pos).Magnitude <= maxDistance
 end
 
--- Charge utile OrderUpdated ----------------------------------------------------------
+-- Proche du poste : de son ancre OU de son point `stand` (le client y place le joueur, spec V1.3 §3).
+local function playerNearStation(player: Player, name: string, maxDistance: number): boolean
+	if playerNear(player, OrderService.StationPosition(name), maxDistance) then
+		return true
+	end
+	local cfg = (GameConfig.Stations :: any)[name]
+	return cfg ~= nil and playerNear(player, cfg.stand, maxDistance)
+end
+
+-- État de la commande -------------------------------------------------------------------
+
+local function linesResolved(order: Order): boolean
+	for _, line in order.lines do
+		if not line.deposited and not line.failed then
+			return false
+		end
+	end
+	return true
+end
+
+local function bagCounts(order: Order): (number, number)
+	local inBag, total = 0, 0
+	for _, line in order.lines do
+		if line.deposited and not line.failed then
+			total += 1
+			if line.inBag then
+				inBag += 1
+			end
+		end
+	end
+	return inBag, total
+end
+
+local function stageOf(order: Order): Stage
+	if order.customerAtTpe then
+		return "ReadyToPay"
+	elseif order.bagPlaced then
+		return "WaitCustomer"
+	elseif not linesResolved(order) then
+		return "Lines"
+	elseif not order.holdingBag then
+		return "Bag"
+	end
+	local inBag, total = bagCounts(order)
+	return if inBag < total then "Fill" else "PlaceBag"
+end
 
 local function lineTotal(order: Order): number
 	local total = 0
 	for _, line in order.lines do
-		if line.done and line.linePrice then
+		if line.done and not line.failed and line.linePrice then
 			total += line.linePrice
 		end
 	end
 	return ShopState.Round(total, 2)
 end
 
-local function stationForLine(line: Line): string?
-	local step = line.steps[line.stepIndex]
-	if not step then
-		return nil
+local function heldLine(order: Order): Line?
+	local index = order.holdingLine
+	return if index then order.lines[index] else nil
+end
+
+-- Prochaine ligne à choisir en vitrine (mains vides).
+local function nextLineToPick(order: Order, display: string?): (number?, Line?)
+	for index, line in order.lines do
+		if not line.picked and not line.failed and (display == nil or line.display == display) then
+			return index, line
+		end
 	end
-	if step == "take" then
-		local p = Products.Get(line.productId)
-		return p and p.takeStation or nil
-	end
-	return STEP_STATION[step]
+	return nil, nil
 end
 
 local function hintFor(order: Order): string
-	if order.status == "ReadyToPay" then
-		return "TPE : encaisser " .. Format.Money(lineTotal(order))
-	end
-	for _, line in order.lines do
-		if not line.done and not line.failed then
-			local station = stationForLine(line)
-			return (station and STATION_LABEL[station] or "?") .. " : " .. line.name
+	local stage = stageOf(order)
+	if stage == "Lines" then
+		local held = heldLine(order)
+		if held then
+			local step = held.steps[held.stepIndex]
+			if step and not held.done then
+				local st = STEP_STATION[step]
+				return (STATION_LABEL[st] or "?") .. " : " .. (STEP_VERB[step] or step) .. " " .. held.name
+			end
+			return "Planche : pose " .. held.name
 		end
+		local _, line = nextLineToPick(order, nil)
+		if line then
+			return (STATION_LABEL[line.display] or "?") .. " : choisis " .. line.name
+		end
+		return ""
+	elseif stage == "Bag" then
+		return "Pile de sacs : prends un sac"
+	elseif stage == "Fill" then
+		local inBag, total = bagCounts(order)
+		return "Planche : mets les articles dans le sac (" .. inBag .. "/" .. total .. ")"
+	elseif stage == "PlaceBag" then
+		return "TPE : pose le sac"
+	elseif stage == "WaitCustomer" then
+		return order.customer.name .. " vient payer au TPE"
 	end
-	return ""
+	return "TPE : encaisser " .. Format.Money(lineTotal(order))
 end
+
+-- Charge utile OrderUpdated ----------------------------------------------------------
 
 local function buildPayload(order: Order): { [string]: any }
 	local items = {}
@@ -251,15 +329,23 @@ local function buildPayload(order: Order): { [string]: any }
 			qty = line.qty,
 			steps = table.clone(line.steps),
 			stepIndex = line.stepIndex,
+			picked = line.picked,
+			deposited = line.deposited,
+			inBag = line.inBag,
 			done = line.done,
 			failed = line.failed,
 			actualQty = line.actualQty,
 			linePrice = line.linePrice,
 		})
 	end
+	local stage = stageOf(order)
+	local held = heldLine(order)
 	return {
 		customerName = order.customer.name,
-		status = order.status,
+		customer = order.customer.model.Name,
+		status = if stage == "ReadyToPay" then "ReadyToPay" else "Preparation",
+		stage = stage,
+		holding = if order.holdingBag then "bag" elseif held then held.productId else nil,
 		patience = CustomerService.PatienceFraction(order.customer),
 		total = lineTotal(order),
 		hint = hintFor(order),
@@ -281,49 +367,74 @@ local function sendOrder()
 	end
 end
 
--- Charge utile ActionPlayed (docs/specs/V1_1_ANIMATIONS.md §3), au seul propriétaire.
+-- Charge utile ActionPlayed (V1.1 §3, V1.3 §2), au seul propriétaire.
 local function firePlayed(player: Player, payload: { [string]: any })
+	if payload.success == nil then
+		payload.success = true
+	end
 	if player.Parent == Players and ShopState.IsOwner(player) then
 		ShopState.Event("ActionPlayed"):FireClient(player, payload)
 	end
 end
 
 -- Prompts des postes -----------------------------------------------------------------
+-- Seuls les postes utiles à l'étape courante sont actifs (une seule touche E claire).
 
-local function refreshPrompts()
-	local order = currentOrder
-	local service = ShopState.IsServicePhase()
-	local needed: { [string]: boolean } = {}
-	if order and service then
-		if order.status == "ReadyToPay" then
-			needed.TPE = true
+local function neededStations(order: Order): { [string]: string }
+	local needed: { [string]: string } = {}
+	local stage = stageOf(order)
+	if stage == "Lines" then
+		local held = heldLine(order)
+		if held then
+			local step = held.steps[held.stepIndex]
+			if step and not held.done then
+				local st = STEP_STATION[step]
+				needed[st] = if step == "slice" then "Trancher" else "Peser"
+			else
+				needed.Preparation = "Poser"
+			end
 		else
 			for _, line in order.lines do
-				if not line.done and not line.failed then
-					local st = stationForLine(line)
-					if st then
-						needed[st] = true
-					end
+				if not line.picked and not line.failed then
+					needed[line.display] = "Choisir"
 				end
 			end
 		end
+	elseif stage == "Bag" then
+		needed.PileSacs = "Prendre un sac"
+	elseif stage == "Fill" then
+		needed.Preparation = "Mettre dans le sac"
+	elseif stage == "PlaceBag" then
+		needed.TPE = "Poser le sac"
+	elseif stage == "ReadyToPay" then
+		needed.TPE = "Encaisser"
+	end
+	return needed
+end
+
+local function refreshPrompts()
+	local order = currentOrder
+	local needed: { [string]: string } = {}
+	if order and ShopState.IsServicePhase() then
+		needed = neededStations(order)
 	end
 	for name, st in stations do
-		if st.prompt then
-			st.prompt.Enabled = needed[name] == true
+		local prompt = st.prompt
+		if prompt then
+			local action = needed[name]
+			if action then
+				prompt.ActionText = action
+			end
+			prompt.Enabled = action ~= nil
 		end
 	end
 	CustomerService.SetTakeOrderAllowed(order == nil)
 end
 
-local function clearPending()
-	pending = nil
-end
-
 local function endOrder()
 	local order = currentOrder
 	currentOrder = nil
-	clearPending()
+	pending = nil
 	if order then
 		local owner = order.player
 		if owner.Parent == Players then
@@ -341,7 +452,7 @@ end
 function OrderService.Reset()
 	local order = currentOrder
 	if order and CustomerService.IsPresent(order.customer) then
-		CustomerService.SetServed(order.customer, false)
+		CustomerService.SetServed(order.customer, false) -- reprend sa place, carte rangée
 	end
 	endOrder()
 end
@@ -376,10 +487,8 @@ local function lineSatisfaction(line: Line): number
 		sum += line.weighScore
 		n += 1
 	end
-	if n == 0 then
-		return 1 -- « take » uniquement
-	end
-	return sum / n
+	local base = if n == 0 then 1 else sum / n -- article à l'unité : 1
+	return math.max(0, base - line.penalty)
 end
 
 local function orderSatisfaction(order: Order): number
@@ -406,37 +515,39 @@ end
 
 -- Étapes -------------------------------------------------------------------------------
 
-local function checkOrderComplete(order: Order)
-	for _, line in order.lines do
-		if not line.done and not line.failed then
-			return
-		end
+-- Après chaque changement : si toutes les lignes sont en rupture, le client repart sans payer ;
+-- sinon prompts et OrderUpdated. Retourne false si la commande s'est terminée.
+local function afterChange(order: Order): boolean
+	if currentOrder ~= order then
+		return false
 	end
-	if lineTotal(order) <= 0 then
-		-- Toutes les lignes ont échoué (rupture) : le client repart déçu, sans payer.
+	if linesResolved(order) and select(2, bagCounts(order)) == 0 then
 		local customer = order.customer
 		EconomyService.RecordLost()
 		EconomyService.AddReputation(-REP.BadServiceLoss)
 		ShopState.Notify(order.player, customer.name .. " repart les mains vides.", "error")
 		endOrder()
 		CustomerService.Leave(customer, "disappointed")
-		return
+		return false
 	end
-	order.status = "ReadyToPay"
+	refreshPrompts()
+	sendOrder()
+	return true
 end
 
--- Avance la ligne d'une étape ; à la dernière étape, consomme le stock (FIFO).
--- onResolved(line) est appelé dès que l'issue de l'étape est connue (stock consommé ou rupture),
--- avant la fin éventuelle de la commande : ActionPlayed part donc avant OrderUpdated.
-local function advanceLine(order: Order, index: number, onResolved: ((Line) -> ())?)
+local function markFailed(order: Order, index: number)
 	local line = order.lines[index]
-	line.stepIndex += 1
-	if line.stepIndex <= #line.steps then
-		if onResolved then
-			onResolved(line)
-		end
-		return
+	line.failed = true
+	if order.holdingLine == index then
+		order.holdingLine = nil -- mains vides
 	end
+	CustomerService.SetLineState(order.customer, index, "failed")
+	ShopState.Notify(order.player, "Rupture de stock : " .. line.name, "error")
+end
+
+-- Consomme le stock de la ligne (FIFO). Retourne true si la ligne est terminée.
+local function consumeLine(order: Order, index: number): boolean
+	local line = order.lines[index]
 	local p = Products.Get(line.productId) :: Products.Product
 	local qty = line.actualQty or line.qty
 	if StockService.Consume(p.id, Products.ToStockUnits(p, qty)) then
@@ -444,22 +555,17 @@ local function advanceLine(order: Order, index: number, onResolved: ((Line) -> (
 		line.actualQty = qty
 		line.linePrice = ShopState.Round(Products.LinePrice(p, qty, StockService.Price(p.id)), 2)
 		CustomerService.SetLineState(order.customer, index, "done")
-	else
-		line.failed = true
-		CustomerService.SetLineState(order.customer, index, "failed")
-		ShopState.Notify(order.player, "Rupture de stock : " .. p.name, "error")
+		return true
 	end
-	if onResolved then
-		onResolved(line)
-	end
-	checkOrderComplete(order)
+	markFailed(order, index)
+	return false
 end
 
 local function newToken(): string
 	return HttpService:GenerateGUID(false)
 end
 
-local function startMiniGame(player: Player, station: string, kind: string, lineIndex: number?, payload: { [string]: any })
+local function startMiniGame(player: Player, station: string, kind: string, lineIndex: number?, payload: { [string]: any }, options: { [string]: boolean }?)
 	local token = newToken()
 	-- Un nouveau mini-jeu remplace l'éventuel jeton précédent (fenêtre perdue côté client).
 	pending = {
@@ -469,11 +575,90 @@ local function startMiniGame(player: Player, station: string, kind: string, line
 		station = station,
 		lineIndex = lineIndex,
 		targetQty = payload.targetQty,
+		options = options,
 		startedAt = os.clock(),
 	}
 	payload.token = token
 	payload.kind = kind
+	payload.station = station
 	ShopState.Event("MiniGameStart"):FireClient(player, payload)
+end
+
+-- Actions immédiates (sans mini-jeu) -----------------------------------------------------
+
+local function startPick(player: Player, order: Order, stationName: string)
+	local index, line = nextLineToPick(order, stationName)
+	if not index or not line then
+		ShopState.Notify(player, "Rien à choisir ici. " .. hintFor(order), "info")
+		return
+	end
+	if ShopState.StockTotal(line.productId) <= 0 then
+		markFailed(order, index)
+		afterChange(order)
+		return
+	end
+	local options: { string } = {}
+	local optionSet: { [string]: boolean } = {}
+	for _, p in Products.List do
+		if p.display == stationName and ShopState.StockTotal(p.id) > 0 then
+			table.insert(options, p.id)
+			optionSet[p.id] = true
+		end
+	end
+	startMiniGame(player, stationName, "pick", index, {
+		productId = line.productId,
+		productName = line.name,
+		options = options,
+	}, optionSet)
+end
+
+local function deposit(player: Player, order: Order)
+	local index = order.holdingLine
+	local line = index and order.lines[index]
+	if not index or not line or not line.done or line.failed then
+		return
+	end
+	line.deposited = true
+	order.holdingLine = nil
+	firePlayed(player, { action = "deposit", productId = line.productId })
+	afterChange(order)
+end
+
+local function takeBag(player: Player, order: Order)
+	order.holdingBag = true
+	firePlayed(player, { action = "takeBag" })
+	afterChange(order)
+end
+
+local function fillBag(player: Player, order: Order)
+	for _, line in order.lines do
+		if line.deposited and not line.failed and not line.inBag then
+			line.inBag = true
+			firePlayed(player, { action = "fillBag", productId = line.productId })
+			local inBag, total = bagCounts(order)
+			if inBag >= total then
+				firePlayed(player, { action = "bagFull" })
+			end
+			afterChange(order)
+			return
+		end
+	end
+end
+
+local function placeBag(player: Player, order: Order)
+	order.holdingBag = false
+	order.bagPlaced = true
+	local customer = order.customer
+	firePlayed(player, { action = "placeBag", customer = customer.model.Name })
+	afterChange(order)
+	CustomerService.GoToTpe(customer, function()
+		if currentOrder ~= order or not order.bagPlaced or order.customerAtTpe then
+			return
+		end
+		order.customerAtTpe = true
+		firePlayed(order.player, { action = "customerAtTpe", customer = customer.model.Name })
+		afterChange(order)
+	end)
 end
 
 local function onStationTriggered(player: Player, stationName: string)
@@ -493,53 +678,75 @@ local function onStationTriggered(player: Player, stationName: string)
 		ShopState.Notify(player, "Prends d'abord la commande d'un client.", "info")
 		return
 	end
-	if not playerNear(player, OrderService.StationPosition(stationName), STATION_PROMPT_DISTANCE + TRIGGER_DISTANCE_MARGIN) then
+	if not playerNearStation(player, stationName, STATION_PROMPT_DISTANCE + TRIGGER_DISTANCE_MARGIN) then
 		ShopState.Notify(player, "Rapproche-toi du poste.", "warning")
 		return
 	end
 
-	if stationName == "TPE" then
-		if order.status ~= "ReadyToPay" then
-			ShopState.Notify(player, "La commande n'est pas prête.", "info")
-			return
+	local stage = stageOf(order)
+	local held = heldLine(order)
+
+	if DISPLAY_STATIONS[stationName] then
+		if stage == "Lines" and not held then
+			startPick(player, order, stationName)
+		elseif held then
+			ShopState.Notify(player, "Tu as déjà un article en main. " .. hintFor(order), "info")
+		else
+			ShopState.Notify(player, "Rien à choisir ici. " .. hintFor(order), "info")
 		end
-		startMiniGame(player, "TPE", "pay", nil, { total = lineTotal(order) })
 		return
 	end
 
-	for index, line in order.lines do
-		if not line.done and not line.failed and stationForLine(line) == stationName then
-			local step = line.steps[line.stepIndex]
-			local p = Products.Get(line.productId) :: Products.Product
+	if stationName == "Trancheuse" or stationName == "Balance" then
+		local index = order.holdingLine
+		local step = held and held.steps[held.stepIndex]
+		if held and index and not held.done and step and STEP_STATION[step] == stationName then
+			local p = Products.Get(held.productId) :: Products.Product
 			if step == "slice" then
 				startMiniGame(player, stationName, "slice", index, {
 					productId = p.id, productName = p.name, unit = p.unit,
 				})
-			elseif step == "weigh" then
+			else
 				startMiniGame(player, stationName, "weigh", index, {
-					productId = p.id, productName = p.name, unit = p.unit, targetQty = line.qty,
+					productId = p.id, productName = p.name, unit = p.unit, targetQty = held.qty,
 				})
-			else -- take : validé immédiatement
-				line.actualQty = line.qty
-				ShopState.Notify(player, Format.Quantity(p.unit, line.qty) .. " " .. p.name .. " : pris.", "success")
-				advanceLine(order, index, function(l: Line)
-					firePlayed(player, {
-						action = "take",
-						productId = p.id,
-						qty = l.actualQty or l.qty,
-						success = not l.failed,
-						station = stationName,
-					})
-				end)
-				if currentOrder == order then
-					refreshPrompts()
-					sendOrder()
-				end
 			end
-			return
+		else
+			ShopState.Notify(player, "Rien à faire ici. " .. hintFor(order), "info")
 		end
+		return
 	end
-	ShopState.Notify(player, "Rien à faire ici. " .. hintFor(order), "info")
+
+	if stationName == "Preparation" then
+		if stage == "Lines" and held and held.done then
+			deposit(player, order)
+		elseif stage == "Fill" then
+			fillBag(player, order)
+		else
+			ShopState.Notify(player, "Rien à faire ici. " .. hintFor(order), "info")
+		end
+		return
+	end
+
+	if stationName == "PileSacs" then
+		if stage == "Bag" then
+			takeBag(player, order)
+		else
+			ShopState.Notify(player, "Pas besoin de sac maintenant. " .. hintFor(order), "info")
+		end
+		return
+	end
+
+	if stationName == "TPE" then
+		if stage == "PlaceBag" then
+			placeBag(player, order)
+		elseif stage == "ReadyToPay" then
+			startMiniGame(player, "TPE", "pay", nil, { total = lineTotal(order) })
+		else
+			ShopState.Notify(player, "La commande n'est pas prête. " .. hintFor(order), "info")
+		end
+		return
+	end
 end
 
 local function finishPayment(order: Order)
@@ -564,12 +771,66 @@ local function finishPayment(order: Order)
 		happy = happy,
 	})
 	endOrder()
-	CustomerService.GiveBag(customer)
-	CustomerService.Leave(customer, if happy then "happy" else "disappointed")
+	-- Le client récupère sa carte, prend le sac et repart.
+	CustomerService.CompletePayment(customer, if happy then "happy" else "disappointed")
 end
 
 local function isFiniteNumber(v: any): boolean
 	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+-- Résultat du choix en vitrine (V1.3 §2.1).
+local function onPickResult(player: Player, order: Order, p: Pending, value: any)
+	local options = p.options
+	if type(value) ~= "string" or #value > MAX_ID_LENGTH or not options or not options[value] then
+		return -- valeur absente des options proposées : ignorée
+	end
+	if order.holdingLine or order.holdingBag or stageOf(order) ~= "Lines" then
+		return
+	end
+	local index = p.lineIndex
+	local line = index and order.lines[index]
+	if not index or not line or line.picked or line.failed then
+		return
+	end
+	-- Un autre article commandé de la même vitrine est aussi un bon choix.
+	if value ~= line.productId then
+		for i, other in order.lines do
+			if other.productId == value and other.display == p.station and not other.picked and not other.failed then
+				index, line = i, other
+				break
+			end
+		end
+	end
+
+	if value ~= line.productId then
+		line.penalty += SERVICE.WrongPickPenalty
+		EconomyService.AddReputation(-REP.WrongPickLoss)
+		ShopState.Notify(player, "Ce n'est pas le bon article !", "warning")
+		firePlayed(player, { action = "pick", productId = value, success = false })
+		afterChange(order)
+		return
+	end
+
+	if ShopState.StockTotal(line.productId) <= 0 then
+		markFailed(order, index)
+		firePlayed(player, { action = "pick", productId = value, success = false })
+		afterChange(order)
+		return
+	end
+	line.picked = true
+	if #line.steps == 0 then
+		-- Article à l'unité : stock consommé au choix.
+		line.actualQty = line.qty
+		if not consumeLine(order, index) then
+			firePlayed(player, { action = "pick", productId = value, success = false })
+			afterChange(order)
+			return
+		end
+	end
+	order.holdingLine = index
+	firePlayed(player, { action = "pick", productId = value, success = true })
+	afterChange(order)
 end
 
 local function onMiniGameResult(player: Player, token: any, value: any)
@@ -577,7 +838,7 @@ local function onMiniGameResult(player: Player, token: any, value: any)
 		return
 	end
 	local p = pending
-	if type(token) ~= "string" or #token > 64 or not p or p.token ~= token or p.player ~= player then
+	if type(token) ~= "string" or #token > MAX_ID_LENGTH or not p or p.token ~= token or p.player ~= player then
 		return -- jeton inconnu, déjà utilisé ou d'un autre joueur : ignoré
 	end
 	pending = nil -- usage unique
@@ -589,7 +850,7 @@ local function onMiniGameResult(player: Player, token: any, value: any)
 	if value == nil then
 		return -- fenêtre annulée : l'étape reste à faire
 	end
-	if not playerNear(player, OrderService.StationPosition(p.station), MG.StationMaxDistance) then
+	if not playerNearStation(player, p.station, MG.StationMaxDistance) then
 		ShopState.Notify(player, "Trop loin du poste : action annulée.", "warning")
 		return
 	end
@@ -599,16 +860,23 @@ local function onMiniGameResult(player: Player, token: any, value: any)
 	end
 
 	if p.kind == "pay" then
-		if value ~= true or order.status ~= "ReadyToPay" then
+		if value ~= true or stageOf(order) ~= "ReadyToPay" then
 			return
 		end
 		finishPayment(order)
 		return
 	end
 
+	if p.kind == "pick" then
+		onPickResult(player, order, p, value)
+		return
+	end
+
+	-- slice / weigh : seulement sur la ligne tenue en main
 	local index = p.lineIndex
 	local line = index and order.lines[index]
-	if not index or not line or line.done or line.failed or line.steps[line.stepIndex] ~= p.kind then
+	if not index or not line or order.holdingLine ~= index or line.done or line.failed
+		or line.steps[line.stepIndex] ~= p.kind then
 		return
 	end
 	if not isFiniteNumber(value) then
@@ -645,14 +913,14 @@ local function onMiniGameResult(player: Player, token: any, value: any)
 		return
 	end
 
-	advanceLine(order, index, function(l: Line)
-		played.success = not l.failed
-		firePlayed(player, played)
-	end)
-	if currentOrder == order then
-		refreshPrompts()
-		sendOrder()
+	line.stepIndex += 1
+	local ok = true
+	if line.stepIndex > #line.steps then
+		ok = consumeLine(order, index) -- dernière étape : stock consommé (rupture -> mains vides)
 	end
+	played.success = ok
+	firePlayed(player, played)
+	afterChange(order)
 end
 
 -- Prise de commande ----------------------------------------------------------------------
@@ -687,15 +955,20 @@ local function onTakeOrder(player: Player, customer: Customer)
 				productId = p.id,
 				name = p.name,
 				unit = p.unit,
+				display = p.display,
 				qty = l.qty,
 				steps = table.clone(p.steps),
 				stepIndex = 1,
+				picked = false,
 				done = false,
 				failed = false,
+				deposited = false,
+				inBag = false,
 				actualQty = nil,
 				linePrice = nil,
 				sliceScore = nil,
 				weighScore = nil,
+				penalty = 0,
 			})
 		end
 	end
@@ -706,7 +979,10 @@ local function onTakeOrder(player: Player, customer: Customer)
 		player = player,
 		customer = customer,
 		lines = lines,
-		status = "Preparation",
+		holdingLine = nil,
+		holdingBag = false,
+		bagPlaced = false,
+		customerAtTpe = false,
 	}
 	CustomerService.SetServed(customer, true)
 	ShopState.Notify(player, "Commande de " .. customer.name .. " prise.", "info")
@@ -723,7 +999,7 @@ local function createStationPrompts()
 		local st = stations[name]
 		local pos = st.getPosition()
 		if not pos then
-			warn("[OrderService] poste introuvable dans la map :", name)
+			warn("[OrderService] poste introuvable :", name)
 			continue
 		end
 		local anchor = Instance.new("Part")
@@ -740,7 +1016,7 @@ local function createStationPrompts()
 
 		local prompt = Instance.new("ProximityPrompt")
 		prompt.Name = "Prompt"
-		prompt.ActionText = st.actionText
+		prompt.ActionText = ""
 		prompt.ObjectText = st.objectText
 		prompt.MaxActivationDistance = STATION_PROMPT_DISTANCE
 		prompt.RequiresLineOfSight = false
@@ -774,8 +1050,8 @@ function OrderService.Init()
 
 	ShopState.Event("MiniGameResult").OnServerEvent:Connect(onMiniGameResult)
 
-	ShopState.PhaseChanged:Connect(function(phase: string)
-		if phase ~= "Ouvert" and phase ~= "Fermeture" then
+	ShopState.PhaseChanged:Connect(function()
+		if not ShopState.IsServicePhase() then
 			OrderService.Reset()
 		else
 			refreshPrompts()

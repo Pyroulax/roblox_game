@@ -20,8 +20,36 @@ local CATEGORY_LABELS: { [string]: string } = {
 	Charcuterie = "Charcuterie",
 	Fromage = "Fromages",
 	Plat = "Plats cuisinés",
+	Epicerie = "Épicerie fine",
+	Cave = "Cave",
 	Tapenade = "Tapenades",
 }
+local CATEGORY_ORDER = { "Charcuterie", "Fromage", "Plat", "Epicerie", "Cave" }
+
+-- Produits regroupés par catégorie (ordre fixe, puis catégories inconnues), ordre du catalogue à l'intérieur.
+-- Évite un second en-tête quand une catégorie revient plus loin dans Products.List (ex. panettone).
+local function orderedProducts(): { Products.Product }
+	local rank: { [string]: number } = {}
+	for i, cat in CATEGORY_ORDER do
+		rank[cat] = i
+	end
+	local index: { [string]: number } = {}
+	for i, p in Products.List do
+		index[p.id] = i
+		if rank[p.category] == nil then
+			rank[p.category] = 100 + i
+		end
+	end
+	local list = table.clone(Products.List)
+	table.sort(list, function(a, b)
+		local ra, rb = rank[a.category], rank[b.category]
+		if ra ~= rb then
+			return ra < rb
+		end
+		return index[a.id] < index[b.id]
+	end)
+	return list
+end
 
 export type Tablet = {
 	open: () -> (),
@@ -371,7 +399,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 	do
 		local order = 0
 		local lastCategory: string? = nil
-		for _, p in Products.List do
+		for _, p in orderedProducts() do
 			if p.category ~= lastCategory then
 				lastCategory = p.category
 				order += 1
@@ -515,7 +543,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 	do
 		local order = 0
 		local lastCategory: string? = nil
-		for _, p in Products.List do
+		for _, p in orderedProducts() do
 			if p.category ~= lastCategory then
 				lastCategory = p.category
 				order += 1
