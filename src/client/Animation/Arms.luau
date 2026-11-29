@@ -1,12 +1,16 @@
 --!strict
--- Bras R15 visibles en première personne, posés par cinématique inverse à deux os.
--- Les poses modifient le « C0 » des articulations d'épaule et de coude (Motor6D.C0, ou
--- Attachment0.CFrame pour une AnimationConstraint) et neutralisent leur Transform (Animator),
+-- Bras R15 visibles en première personne, posés par cinématique inverse à deux os + poignet.
+-- Les poses modifient le « C0 » des articulations d'épaule, de coude et de poignet (Motor6D.C0,
+-- ou Attachment0.CFrame pour une AnimationConstraint) et neutralisent leur Transform (Animator),
 -- avec un poids interpolé : poids 0 = articulations rendues exactement à leur valeur d'origine.
 -- Client uniquement (ces propriétés ne se répliquent pas) ; ignoré proprement en R6.
 --
--- Couches de cibles par bras : « action » (prioritaire) puis « hold » (porter les articles).
--- Une cible est une fonction qui renvoie une position monde (centre de la main) ou nil.
+-- Couches de cibles par bras : « action » (prioritaire) puis « hold » (porter le plateau).
+-- Une cible est une fonction qui renvoie :
+--   * une position monde (centre de la main), poignet laissé dans l'axe ;
+--   * ou un CFrame « prise » (Arms.grip) : position de la main, LookVector = direction des
+--     doigts, UpVector = normale de la paume.
+-- Manches de tablier : cylindres locaux soudés aux bras (option, couleur réglable).
 
 local RunService = game:GetService("RunService")
 
@@ -17,9 +21,8 @@ local Arms = {}
 
 export type Side = "Left" | "Right"
 export type Layer = "action" | "hold"
-type TargetFn = () -> Vector3?
+type TargetFn = () -> any
 
--- Une articulation générique : Motor6D ou AnimationConstraint.
 type Joint = {
 	inst: Instance,
 	part0: BasePart,
@@ -39,26 +42,36 @@ type ArmState = {
 	wrist: Joint,
 	parts: { BasePart },
 	weight: number,
-	targetLocal: Vector3?, -- cible lissée, en espace caméra
+	targetLocal: Vector3?, -- position lissée, espace caméra
+	rotLocal: CFrame?, -- orientation de main lissée, espace caméra
 	targets: { [Layer]: TargetFn? },
 }
 
-local BLEND_SPEED = 7 -- vitesse d'interpolation du poids (1/s)
-local FOLLOW_SPEED = 14 -- lissage de la cible
-local VISIBLE_WEIGHT = 0.05 -- au-delà, le bras est rendu visible en première personne
+local BLEND_SPEED = 6
+local FOLLOW_SPEED = 11
+local ROT_SPEED = 9
+local VISIBLE_WEIGHT = 0.05
 
 -- Positions de repos de la main (espace caméra) d'où les bras « montent » dans le champ.
 local REST_LOCAL = {
-	Left = Vector3.new(-0.7, -2.3, -0.3),
-	Right = Vector3.new(0.7, -2.3, -0.3),
+	Left = Vector3.new(-0.75, -2.4, -0.2),
+	Right = Vector3.new(0.8, -2.4, -0.25),
 }
 
+-- Manches : couleur (nil = pas de manches). Vert anis de la boutique par défaut (le noir #1E1F22
+-- est disponible via Animation.SetSleeves).
+local sleeveColor: Color3? = Color3.fromRGB(165, 196, 58)
+local cuffColor: Color3? = nil
+local FOREARM_SLIM = 0.6
+local HAND_SLIM = 0.62
+local HAND_LENGTH = 0.85
+
 local arms: { [Side]: ArmState } = {}
--- Cibles conservées hors du personnage (survivent au respawn).
 local targets: { [Side]: { [Layer]: TargetFn? } } = { Left = {}, Right = {} }
 local character: Model? = nil
 local enabled = true
 local connections: { RBXScriptConnection } = {}
+local sleeves: { Instance } = {}
 local RENDER_NAME = "EpiArmsVisibility"
 local renderBound = false
 
@@ -135,15 +148,14 @@ local function findJoint(char: Model, name: string): Joint?
 end
 
 local function restoreArm(arm: ArmState)
-	for _, j in { arm.shoulder, arm.elbow } do
+	for _, j in { arm.shoulder, arm.elbow, arm.wrist } do
 		pcall(j.setC0, j.origC0)
 	end
 	arm.weight = 0
 	arm.targetLocal = nil
+	arm.rotLocal = nil
 end
 
--- Rotation qui amène le repère de repos d'un os (direction `restVec`, pôle `restPole`, en espace
--- articulation) sur la direction monde `dir` avec le pôle monde `pole`.
 local function orth(v: Vector3, axis: Vector3, fallback: Vector3): Vector3
 	local o = v - axis * v:Dot(axis)
 	if o.Magnitude < 1e-4 then
@@ -169,8 +181,25 @@ local function boneRotation(restVec: Vector3, restPole: Vector3, dir: Vector3, p
 	return basis(dir, pole) * basis(restVec, restPole):Inverse()
 end
 
--- Résout les C0 d'épaule et de coude pour amener le centre de la main en `target`.
--- Renvoie (C0 épaule, C0 coude) ou nil.
+-- Rotation monde de la main pour une prise (doigts, normale de paume).
+function Arms.handRotation(side: Side, fingers: Vector3, palm: Vector3): CFrame
+	local y = -fingers.Unit
+	local outward = if side == "Right" then -palm else palm -- paume droite = -X, gauche = +X
+	local x = orth(outward, y, Vector3.xAxis)
+	local z = x:Cross(y)
+	return CFrame.fromMatrix(Vector3.zero, x, y, z)
+end
+
+-- CFrame « prise » : position de la main, LookVector = doigts, UpVector = normale de la paume.
+function Arms.grip(pos: Vector3, fingers: Vector3, palm: Vector3): CFrame
+	local look = fingers.Unit
+	local up = orth(palm, look, Vector3.yAxis)
+	local right = look:Cross(up)
+	return CFrame.fromMatrix(pos, right, up, -look)
+end
+
+-- Résout les C0 d'épaule, de coude et de poignet.
+-- `handRot` (optionnel) = rotation monde voulue de la main ; sinon poignet dans l'axe.
 function Arms.solve(
 	torsoCF: CFrame,
 	shoulderC0: CFrame,
@@ -180,21 +209,29 @@ function Arms.solve(
 	wristC0: CFrame,
 	wristC1: CFrame,
 	target: Vector3,
-	pole: Vector3
-): (CFrame?, CFrame?)
-	-- Vecteurs de repos, en espace articulation (Transform = identité).
+	pole: Vector3,
+	handRot: CFrame?
+): (CFrame?, CFrame?, CFrame?)
 	local restUpper = (shoulderC1:Inverse() * elbowC0).Position
-	local restLower = (elbowC1:Inverse() * wristC0 * wristC1:Inverse()).Position
+	local restLower: Vector3
+	local goal = target
+	if handRot then
+		-- La cible devient l'articulation du poignet.
+		restLower = (elbowC1:Inverse() * wristC0).Position
+		goal = (CFrame.new(target) * handRot * wristC1).Position
+	else
+		restLower = (elbowC1:Inverse() * wristC0 * wristC1:Inverse()).Position
+	end
 	local l1, l2 = restUpper.Magnitude, restLower.Magnitude
 	if l1 < 1e-3 or l2 < 1e-3 then
-		return nil, nil
+		return nil, nil, nil
 	end
 	local restPoleUpper = shoulderC1:VectorToObjectSpace(Vector3.zAxis)
 	local restPoleLower = elbowC1:VectorToObjectSpace(Vector3.zAxis)
 
 	local s = (torsoCF * shoulderC0).Position
-	local toTarget = target - s
-	local dist = math.clamp(toTarget.Magnitude, math.abs(l1 - l2) + 0.05, (l1 + l2) * 0.999)
+	local toTarget = goal - s
+	local dist = math.clamp(toTarget.Magnitude, math.abs(l1 - l2) + 0.05, (l1 + l2) * 0.995)
 	local dir = if toTarget.Magnitude > 1e-4 then toTarget.Unit else -torsoCF.UpVector
 	local perp = orth(pole, dir, -torsoCF.UpVector)
 	local cosA = math.clamp((l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist), -1, 1)
@@ -210,16 +247,23 @@ function Arms.solve(
 	local r2 = boneRotation(restLower, restPoleLower, (t - e).Unit, pole)
 	local jointElbow = CFrame.new(e) * r2
 	local c0Elbow = upperArmCF:ToObjectSpace(jointElbow)
-	return c0Shoulder, c0Elbow
+
+	local c0Wrist: CFrame? = nil
+	if handRot then
+		local lowerArmCF = jointElbow * elbowC1:Inverse()
+		local rot = (lowerArmCF.Rotation:Inverse() * handRot * wristC1.Rotation)
+		c0Wrist = CFrame.new(wristC0.Position) * rot
+	end
+	return c0Shoulder, c0Elbow, c0Wrist
 end
 
-local function effectiveTarget(arm: ArmState): Vector3?
+local function effectiveTarget(arm: ArmState): any
 	for _, layer in { "action", "hold" } :: { Layer } do
 		local fn = arm.targets[layer]
 		if fn then
-			local ok, pos = pcall(fn)
-			if ok and typeof(pos) == "Vector3" then
-				return pos
+			local ok, value = pcall(fn)
+			if ok and (typeof(value) == "Vector3" or typeof(value) == "CFrame") then
+				return value
 			end
 		end
 	end
@@ -241,34 +285,57 @@ local function step(dt: number)
 			if arm.weight ~= 0 or arm.targetLocal then
 				restoreArm(arm)
 			else
-				-- Au repos : on mémorise les C0 courants (mise à l'échelle de l'avatar, etc.).
 				arm.shoulder.origC0 = arm.shoulder.getC0()
 				arm.elbow.origC0 = arm.elbow.getC0()
+				arm.wrist.origC0 = arm.wrist.getC0()
 			end
 			continue
 		end
 
-		-- Cible lissée en espace caméra (pas de traînée quand la caméra tourne).
-		local goalLocal = if target then camCF:PointToObjectSpace(target) + bob else REST_LOCAL[side]
+		local sign = if side == "Right" then 1 else -1
+		local targetPos: Vector3? = nil
+		local targetRot: CFrame? = nil
+		if typeof(target) == "CFrame" then
+			targetPos = target.Position
+			local cf = target :: CFrame
+			targetRot = Arms.handRotation(side, cf.LookVector, cf.UpVector)
+		elseif typeof(target) == "Vector3" then
+			targetPos = target
+		end
+
+		-- Lissage en espace caméra (pas de traînée quand la caméra tourne).
+		local goalLocal = if targetPos then camCF:PointToObjectSpace(targetPos) + bob else REST_LOCAL[side]
 		local cur = arm.targetLocal or REST_LOCAL[side]
 		cur = cur:Lerp(goalLocal, Util.smooth(dt, FOLLOW_SPEED))
 		arm.targetLocal = cur
 		local worldTarget = camCF:PointToWorldSpace(cur)
 
-		local sign = if side == "Right" then 1 else -1
-		local pole = (-camCF.UpVector + camCF.RightVector * (0.6 * sign) + camCF.LookVector * 0.15)
+		local handRot: CFrame? = nil
+		if targetRot then
+			local localRot = camCF.Rotation:Inverse() * targetRot
+			local r = if arm.rotLocal then arm.rotLocal:Lerp(localRot, Util.smooth(dt, ROT_SPEED)) else localRot
+			arm.rotLocal = r
+			handRot = camCF.Rotation * r
+		else
+			arm.rotLocal = nil
+		end
+
+		-- Coudes vers le bas et légèrement vers l'extérieur (asymétrie gauche/droite).
+		local outward = if side == "Right" then 0.85 else 0.7
+		local pole = -camCF.UpVector + camCF.RightVector * (outward * sign) + camCF.LookVector * 0.25
 		local sh, el, wr = arm.shoulder, arm.elbow, arm.wrist
-		local ok, c0s, c0e = pcall(
+		local ok, c0s, c0e, c0w = pcall(
 			Arms.solve,
 			sh.part0.CFrame,
 			sh.origC0,
 			sh.getC1(),
 			el.origC0,
 			el.getC1(),
-			wr.getC0(),
+			wr.origC0,
 			wr.getC1(),
 			worldTarget,
-			pole
+			pole,
+			handRot
 		)
 		if not ok or not c0s or not c0e then
 			continue
@@ -276,14 +343,49 @@ local function step(dt: number)
 		local w = math.clamp(arm.weight, 0, 1)
 		sh.setC0(sh.origC0:Lerp(c0s, w))
 		el.setC0(el.origC0:Lerp(c0e, w))
+		wr.setC0(if c0w then wr.origC0:Lerp(c0w, w) else wr.origC0)
 		for _, j in { sh, el, wr } do
 			j.setTransform(j.getTransform():Lerp(CFrame.identity, w))
 		end
 	end
 end
 
--- Après le contrôleur de transparence de la caméra : bras visibles quand ils sont posés.
+-- Petite lumière locale qui suit la caméra pour éclairer les mains et ce qu'elles tiennent
+-- (sans elle, l'ambiance très sombre les rend noires). Portée courte, n'existe que chez le joueur.
+local handLight: BasePart? = nil
+local function updateHandLight(visible: boolean)
+	local cam = workspace.CurrentCamera
+	if not visible or not cam then
+		if handLight then
+			(handLight :: BasePart).Parent = nil
+		end
+		return
+	end
+	if not handLight then
+		local p = Util.part(Vector3.new(0.1, 0.1, 0.1), Color3.new(1, 1, 1), { Name = "EpiLumiereMains", Transparency = 1 })
+		local light = Instance.new("PointLight")
+		light.Range = 3.5
+		light.Brightness = 0.8
+		light.Color = Color3.fromRGB(255, 244, 228)
+		light.Shadows = false
+		light.Parent = p
+		handLight = p
+	end
+	local hl = handLight :: BasePart
+	hl.CFrame = cam.CFrame * CFrame.new(0.2, 0.3, -0.6)
+	if hl.Parent == nil then
+		hl.Parent = Util.visualsFolder()
+	end
+end
+
 local function renderVisibility()
+	local any = false
+	for _, arm in arms do
+		if arm.weight > VISIBLE_WEIGHT then
+			any = true
+		end
+	end
+	updateHandLight(any)
 	for _, arm in arms do
 		if arm.weight > VISIBLE_WEIGHT then
 			for _, p in arm.parts do
@@ -295,6 +397,13 @@ local function renderVisibility()
 	end
 end
 
+local function clearSleeves()
+	for _, s in sleeves do
+		s:Destroy()
+	end
+	table.clear(sleeves)
+end
+
 local function teardown()
 	for _, c in connections do
 		c:Disconnect()
@@ -304,7 +413,48 @@ local function teardown()
 		pcall(restoreArm, arm)
 	end
 	table.clear(arms)
+	clearSleeves()
+	if handLight then
+		(handLight :: BasePart):Destroy()
+		handLight = nil
+	end
 	character = nil
+end
+
+-- Manches de tablier : recoloration LOCALE du haut et de l'avant-bras (non répliquée), avec un
+-- vêtement (Shirt) éventuellement masqué localement pour que la couleur se voie ; remis à la fin.
+local function buildSleeves(char: Model, arm: ArmState)
+	if not sleeveColor then
+		return
+	end
+	local upper = char:FindFirstChild(arm.side .. "UpperArm")
+	local lower = char:FindFirstChild(arm.side .. "LowerArm")
+	for _, part in { upper, lower } do
+		if part and part:IsA("BasePart") then
+			local p = part :: BasePart
+			local orig = p.Color
+			p.Color = sleeveColor :: Color3
+			local marker = Instance.new("Folder")
+			marker.Name = "EpiManche"
+			marker.Destroying:Connect(function()
+				if p.Parent then
+					p.Color = orig
+				end
+			end)
+			marker.Parent = p
+			table.insert(sleeves, marker)
+			if p:IsA("MeshPart") and (p :: MeshPart).TextureID ~= "" then
+				local mp = p :: MeshPart
+				local tex = mp.TextureID
+				mp.TextureID = ""
+				marker.Destroying:Connect(function()
+					if mp.Parent then
+						mp.TextureID = tex
+					end
+				end)
+			end
+		end
+	end
 end
 
 local function setupArm(char: Model, side: Side): ArmState?
@@ -314,8 +464,10 @@ local function setupArm(char: Model, side: Side): ArmState?
 	if not (shoulder and elbow and wrist) then
 		return nil
 	end
+	-- Seuls l'avant-bras et la main sont rendus visibles : le haut du bras est trop près de l'objectif
+	-- en première personne et masquerait la vue.
 	local parts: { BasePart } = {}
-	for _, n in { "UpperArm", "LowerArm", "Hand" } do
+	for _, n in { "LowerArm", "Hand" } do
 		local p = char:FindFirstChild(side .. n)
 		if p and p:IsA("BasePart") then
 			table.insert(parts, p)
@@ -329,16 +481,16 @@ local function setupArm(char: Model, side: Side): ArmState?
 		parts = parts,
 		weight = 0,
 		targetLocal = nil,
+		rotLocal = nil,
 		targets = targets[side],
 	}
 end
 
--- (Ré)initialise pour un personnage. Les cibles déjà réglées sont conservées.
 function Arms.attach(char: Model)
 	teardown()
 	local humanoid = char:WaitForChild("Humanoid", 10)
 	if not humanoid or not humanoid:IsA("Humanoid") or humanoid.RigType ~= Enum.HumanoidRigType.R15 then
-		return -- R6 ou personnage inhabituel : pas de bras procéduraux
+		return
 	end
 	char:WaitForChild("RightHand", 10)
 	char:WaitForChild("LeftHand", 10)
@@ -346,10 +498,47 @@ function Arms.attach(char: Model)
 		return
 	end
 	character = char
+	-- Le haut (Shirt) recouvre la couleur des bras : masqué localement tant que les manches sont actives.
+	if sleeveColor then
+		local shirt = char:FindFirstChildOfClass("Shirt")
+		if shirt then
+			shirt.Parent = nil
+			local marker = Instance.new("Folder")
+			marker.Name = "EpiChemise"
+			marker.Destroying:Connect(function()
+				if char.Parent then
+					shirt.Parent = char
+				end
+			end)
+			marker.Parent = char
+			table.insert(sleeves, marker)
+		end
+	end
 	for _, side in { "Left", "Right" } :: { Side } do
 		local arm = setupArm(char, side)
 		if arm then
 			arms[side] = arm
+			-- Avant-bras et mains affinés LOCALEMENT (taille du maillage seulement, articulations
+			-- inchangées, non répliqué) pour qu'ils masquent moins la vue ; remis au démontage.
+			for _, p in arm.parts do
+				local orig = p.Size
+				local isHand = p.Name:find("Hand") ~= nil
+				local k = if isHand then HAND_SLIM else FOREARM_SLIM
+				p.Size = Vector3.new(orig.X * k, orig.Y * (if isHand then HAND_LENGTH else 1), orig.Z * k)
+				local marker = Instance.new("Folder")
+				marker.Name = "EpiAffine"
+				marker.Destroying:Connect(function()
+					if p.Parent then
+						p.Size = orig
+					end
+				end)
+				marker.Parent = p
+				table.insert(sleeves, marker)
+			end
+			local ok, err = pcall(buildSleeves, char, arm)
+			if not ok then
+				Util.debugWarn("manches", err)
+			end
 		end
 	end
 	table.insert(connections, RunService.PreSimulation:Connect(function(dt: number)
@@ -375,7 +564,7 @@ function Arms.detach()
 end
 
 function Arms.setTarget(side: Side, layer: Layer, fn: TargetFn?)
-	targets[side][layer] = fn -- partagé avec l'état du bras ; conservé au respawn
+	targets[side][layer] = fn
 end
 
 function Arms.clearLayer(layer: Layer)
@@ -384,27 +573,32 @@ function Arms.clearLayer(layer: Layer)
 	end
 end
 
--- Position monde actuelle d'une main (nil si indisponible).
-function Arms.handPosition(side: Side): Vector3?
+function Arms.hasAction(side: Side): boolean
+	return targets[side].action ~= nil
+end
+
+function Arms.handCFrame(side: Side): CFrame?
 	local char = character
 	local hand = char and char:FindFirstChild(side .. "Hand")
 	if hand and hand:IsA("BasePart") then
-		return hand.Position
+		return hand.CFrame
 	end
 	return nil
 end
 
--- Point devant la caméra (espace caméra -> monde), utile pour les cibles « en vue ».
-function Arms.cameraPoint(offset: Vector3): Vector3?
-	local cam = workspace.CurrentCamera
-	if not cam then
-		return nil
-	end
-	return cam.CFrame:PointToWorldSpace(offset)
+function Arms.handPosition(side: Side): Vector3?
+	local cf = Arms.handCFrame(side)
+	return if cf then cf.Position else nil
 end
 
 function Arms.setEnabled(on: boolean)
 	enabled = on
+end
+
+-- Couleur des manches de tablier (nil = aucune). Appliqué au prochain personnage.
+function Arms.setSleeves(color: Color3?, cuff: Color3?)
+	sleeveColor = color
+	cuffColor = cuff
 end
 
 function Arms.isR15(): boolean
