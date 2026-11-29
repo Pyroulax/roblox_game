@@ -1,0 +1,12 @@
+# Project place file
+/test_avec_blender.rbxlx
+
+# Roblox Studio lock files
+/*.rbxlx.lock
+/*.rbxl.lock
+
+sourcemap.json
+
+# Python cache
+__pycache__/
+*.pyc

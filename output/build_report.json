@@ -1,0 +1,58 @@
+{
+  "blender": "5.3.0",
+  "checks": {
+    "Chest_Open": {
+      "frames": [
+        1,
+        54
+      ],
+      "max_lid_verts_inside_body": 0,
+      "final_angle_deg": 105.0,
+      "lid_max_z_end": 5.1655473709106445,
+      "lid_min_z_end": 1.7964723110198975
+    },
+    "Chest_Close": {
+      "frames": [
+        1,
+        36
+      ],
+      "max_lid_verts_inside_body": 0,
+      "final_angle_deg": 0.0,
+      "lid_max_z_end": 3.0655806064605713,
+      "lid_min_z_end": 1.4999998807907104
+    },
+    "front_vertex_closed": [
+      0.0,
+      -1.715000033378601,
+      1.679999828338623
+    ],
+    "front_vertex_at_peak": [
+      0.0,
+      2.6103479862213135,
+      5.037484169006348
+    ],
+    "opens_backward": true
+  },
+  "triangles": {
+    "Chest_Base": 1056,
+    "Chest_Lid": 684,
+    "total": 1740
+  },
+  "bbox_static": [
+    [
+      -2.605,
+      -1.715,
+      0.0
+    ],
+    [
+      2.605,
+      1.64,
+      3.0656
+    ]
+  ],
+  "lid_pivot": [
+    0.0,
+    1.5800000429153442,
+    1.899999976158142
+  ]
+}
