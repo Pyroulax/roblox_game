@@ -82,9 +82,29 @@ function Cursor.new(playerGui: Instance): Cursor
 		return false
 	end
 
+	-- Les scripts caméra de Roblox remettent MouseBehavior = LockCenter à chaque frame en première personne,
+	-- et le bouton Modal ne suffit pas toujours : tant que la souris doit être libre, on la relâche
+	-- juste APRÈS la caméra, à chaque frame.
+	local RunService = game:GetService("RunService")
+	local releaseBound = false
+	local function setRelease(on: boolean)
+		if on and not releaseBound then
+			releaseBound = true
+			RunService:BindToRenderStep("EpiMouseRelease", Enum.RenderPriority.Camera.Value + 1, function()
+				if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+					UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+				end
+			end)
+		elseif not on and releaseBound then
+			releaseBound = false
+			RunService:UnbindFromRenderStep("EpiMouseRelease")
+		end
+	end
+
 	local function refresh()
 		local open = anyOpen()
 		local firstPerson = player.CameraMode == Enum.CameraMode.LockFirstPerson
+		setRelease(open and firstPerson)
 		modal.Visible = open
 		crosshair.Visible = firstPerson and not open
 		-- Curseur système : masqué seulement en première personne sans fenêtre (le viseur le remplace).
