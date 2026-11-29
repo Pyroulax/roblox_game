@@ -17,5 +17,11 @@ L'utilisateur communique en français : réponds en français.
 - Dossier `output/` : assets d'essai antérieurs (coffre). Ne pas les supprimer sans accord.
 - Avant d'écrire du code Roblox, consulte les skills Roblox (`list_roblox_skills`) et la documentation à jour.
 
+## Modèles 3D : Blender pour tout ce qui doit être précis
+- Décision de l'utilisateur : tout modèle qui doit être **précis ou reconnaissable** (machines, appareils, mobilier détaillé, objets que le joueur regarde de près — ex. la trancheuse) est modélisé **dans Blender**, puis importé dans Studio (skill `rbx-import-asset`). Les blocs simples (murs, sols, caissons, éléments de structure) peuvent rester en Parts dans Studio.
+- Sources dans `assets/models/<nom>/` : le `.blend` et l'export `.glb`. Noms d'objets et de matériaux explicites.
+- Dans Blender, travaille dans une scène dédiée et n'écrase jamais la scène ouverte de l'utilisateur. Exporte en GLB avec les modificateurs appliqués, puis vérifie dans Studio : échelle, couleurs, orientation, ancrage.
+- Chaque upload crée un asset Roblox permanent : demande l'accord de l'utilisateur.
+
 ## Actions soumises à l'accord explicite de l'utilisateur
 Monétisation (produits, prix), publication ou paramètres de l'expérience, `save_place`, `git push`, upload d'assets vers Roblox, insertion d'assets d'un autre propriétaire, génération ElevenLabs en série, suppression ou remplacement de contenu existant.
