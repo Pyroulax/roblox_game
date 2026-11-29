@@ -12,8 +12,17 @@
 ## 2. Public et plateformes
 - À détailler plus tard.
 
-## 3. Gameplay
-- À détailler plus tard (fonctionnalités et mécaniques à définir par l'utilisateur).
+## 3. Gameplay (validé par l'utilisateur le 2026-11-29)
+- **Découpage** : V1 = vente en magasin + journée + fin de mois + stock + sauvegarde ; V2 = employés (recrutement, salaires, compétences) + traiteur ; V3 = papiers / inspection sanitaire, améliorations, événements de la halle. Chaque version est montrée à l'utilisateur avant la suivante.
+- **Joueurs** : solo ; le joueur est le patron ; les 2 employés sont des PNJ (multijoueur plus tard).
+- **Clients** : PNJ qui arrivent par l'entrée de la halle, font la queue devant les vitrines, commande affichée dans une bulle avec jauge de patience ; s'ils attendent trop, ils repartent fâchés.
+- **Service** : touche E près du client pour prendre la commande ; mini-jeux simples : trancheuse (arrêter une jauge sur la bonne épaisseur), balance (viser le poids), TPE (encaisser). Fromage et plats sans trancheuse ; tapenade prise sur l'étagère.
+- **Produits** (€ fictifs, pas de Robux) : charcuterie (jambon de Parme, coppa, salami, mortadelle, speck), fromages (parmesan, pecorino, mozzarella, gorgonzola), plats cuisinés (lasagnes, raviolis, gnocchis), tapenade (noire, verte). Prix au kilo ou à l'unité, modifiables par le joueur.
+- **Temps** : une journée 8h–19h = 8 minutes réelles ; un « mois » = 5 journées.
+- **Argent** : départ 2 000 € + petit stock. Chaque fin de mois : salaires des 2 employés, loyer du stand, factures fournisseurs. Commandes fournisseurs sur une tablette, livrées le lendemain matin. Produits frais périssables en quelques jours. Argent < 0 après une fin de mois = faillite, la partie recommence.
+- **Vitrines** : produits low-poly simples selon le stock en V1 ; modèles détaillés Blender plus tard.
+- **Sauvegarde** automatique (argent, jour, stock, prix).
+- **Monétisation** : aucune pour l'instant. **Interface** : français.
 
 ## 4. Lieux — la map (premier objectif)
 - Le commerce se trouve **dans une halle couverte (marché)**, **juste à droite de la poissonnerie** (stand bleu).

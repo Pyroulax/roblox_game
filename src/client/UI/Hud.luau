@@ -1,0 +1,213 @@
+--!strict
+-- HUD : jour/mois, phase, horloge, argent, réputation, clients en attente,
+-- avertissement de sauvegarde, et boutons d'action (Ouvrir la boutique, Journée suivante, Tablette).
+
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Format = require(Shared:WaitForChild("Format") :: ModuleScript)
+
+local Theme = require(script.Parent.Theme)
+local C = Theme.Colors
+
+local PHASES: { [string]: { text: string, color: Color3 } } = {
+	Preparation = { text = "Préparation", color = C.Inox },
+	Ouvert = { text = "Ouvert", color = C.Anis },
+	Fermeture = { text = "Fermeture", color = C.Warning },
+	Bilan = { text = "Bilan", color = C.Inox },
+	Faillite = { text = "Faillite", color = C.Danger },
+}
+
+export type Handlers = {
+	toggleTablet: () -> (),
+	openDayReport: () -> (),
+}
+
+export type Hud = {
+	update: (s: Theme.Snapshot) -> (),
+	topColumn: Frame,
+}
+
+local Hud = {}
+
+local function chip(parent: Instance, name: string, order: number): (Frame, TextLabel)
+	local frame: Frame = Theme.make("Frame", {
+		Name = name,
+		BackgroundColor3 = C.Black,
+		BackgroundTransparency = 0.08,
+		Size = UDim2.fromOffset(0, 40),
+		AutomaticSize = Enum.AutomaticSize.X,
+		LayoutOrder = order,
+		Parent = parent,
+	})
+	Theme.corner(frame, 10)
+	Theme.stroke(frame, C.Inox, 1, 0.75)
+	Theme.padding(frame, 0, 12, 0, 12)
+	Theme.hlist(frame, 8)
+	local label = Theme.label({
+		Name = "Value",
+		Size = UDim2.fromScale(0, 1),
+		AutomaticSize = Enum.AutomaticSize.X,
+		FontFace = Theme.Font.Bold,
+		TextSize = 17,
+		RichText = true,
+		Text = "—",
+		LayoutOrder = 1,
+		Parent = frame,
+	})
+	return frame, label
+end
+
+function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
+	-- Colonne du haut : pastilles + avertissement
+	local topColumn: Frame = Theme.make("Frame", {
+		Name = "TopColumn",
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 8),
+		Size = UDim2.new(1, -24, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Parent = gui,
+	})
+	Theme.vlist(topColumn, 6, Enum.HorizontalAlignment.Center)
+
+	local chipsRow: Frame = Theme.make("Frame", {
+		Name = "Chips",
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		LayoutOrder = 1,
+		Parent = topColumn,
+	})
+	local chipsLayout = Theme.hlist(chipsRow, 6, Enum.VerticalAlignment.Center, Enum.HorizontalAlignment.Center)
+	chipsLayout.Wraps = true
+
+	local _, dayLabel = chip(chipsRow, "Day", 1)
+	local phaseChip, phaseLabel = chip(chipsRow, "Phase", 2)
+	phaseChip.BackgroundTransparency = 0
+	phaseLabel.TextColor3 = C.Black
+	local _, clockLabel = chip(chipsRow, "Clock", 3)
+	clockLabel.FontFace = Theme.Font.Heavy
+	clockLabel.TextSize = 20
+	local _, moneyLabel = chip(chipsRow, "Money", 4)
+	moneyLabel.TextColor3 = C.Anis
+	local repChip, repLabel = chip(chipsRow, "Reputation", 5)
+	local repBar: Frame = Theme.make("Frame", {
+		Name = "Bar",
+		BackgroundColor3 = C.CardHi,
+		Size = UDim2.fromOffset(56, 8),
+		LayoutOrder = 2,
+		Parent = repChip,
+	})
+	Theme.round(repBar)
+	local repFill: Frame = Theme.make("Frame", {
+		Name = "Fill",
+		BackgroundColor3 = C.Anis,
+		Size = UDim2.fromScale(0.5, 1),
+		Parent = repBar,
+	})
+	Theme.round(repFill)
+	local _, waitLabel = chip(chipsRow, "Waiting", 6)
+
+	local warning: Frame = Theme.make("Frame", {
+		Name = "PersistenceWarning",
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = C.Warning,
+		LayoutOrder = 2,
+		Visible = false,
+		Parent = topColumn,
+	})
+	Theme.make("UISizeConstraint", { MaxSize = Vector2.new(560, math.huge), Parent = warning })
+	Theme.corner(warning, 8)
+	local warningLabel = Theme.label({
+		Text = "Sauvegarde indisponible : la progression de cette session ne sera pas enregistrée.",
+		TextColor3 = C.Black,
+		FontFace = Theme.Font.Bold,
+		TextSize = 15,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Parent = warning,
+	})
+	Theme.padding(warningLabel, 6, 10)
+
+	-- Boutons d'action (à droite, au-dessus de la zone du bouton de saut mobile)
+	local actions: Frame = Theme.make("Frame", {
+		Name = "Actions",
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -12, 1, -140),
+		Size = UDim2.new(0.4, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Parent = gui,
+	})
+	Theme.make("UISizeConstraint", { MinSize = Vector2.new(150, 0), MaxSize = Vector2.new(220, math.huge), Parent = actions })
+	Theme.vlist(actions, 8, Enum.HorizontalAlignment.Right)
+
+	local openBtn = Theme.button("Ouvrir la boutique", "primary", { Name = "OpenShop", LayoutOrder = 1, Visible = false, Parent = actions })
+	local nextBtn = Theme.button("Journée suivante", "primary", { Name = "NextDay", LayoutOrder = 2, Visible = false, Parent = actions })
+	local reportBtn = Theme.button("Voir le bilan", "secondary", { Name = "DayReport", LayoutOrder = 3, Visible = false, Parent = actions })
+	local tabletText = if UserInputService.KeyboardEnabled then "Tablette (T)" else "Tablette"
+	local tabletBtn = Theme.button(tabletText, "secondary", { Name = "Tablet", LayoutOrder = 4, Parent = actions })
+
+	Theme.onClick(openBtn, function()
+		ctx.request("StartDay")
+	end)
+	Theme.onClick(nextBtn, function()
+		ctx.request("NextDay")
+	end)
+	Theme.onClick(reportBtn, function()
+		handlers.openDayReport()
+	end)
+	Theme.onClick(tabletBtn, function()
+		handlers.toggleTablet()
+	end)
+
+	local lastRep = -1
+
+	local function update(s: Theme.Snapshot)
+		local day = Theme.num(s.day, 1)
+		local dpm = Theme.num(s.daysPerMonth, 1)
+		local dayInMonth = Theme.num(s.dayInMonth, 1)
+		local monthNumber = if type(s.month) == "number" then s.month else math.floor((day - 1) / math.max(dpm, 1)) + 1
+		dayLabel.Text = string.format("Jour %d · Mois %d (%d/%d)", day, monthNumber, dayInMonth, dpm)
+
+		local phase = if type(s.phase) == "string" then s.phase else ""
+		local info = PHASES[phase]
+		phaseLabel.Text = if info then info.text else phase
+		phaseChip.BackgroundColor3 = if info then info.color else C.Inox
+
+		clockLabel.Text = Format.Clock(Theme.num(s.clock, 480))
+
+		local money = Theme.num(s.money, 0)
+		moneyLabel.Text = Format.Money(money)
+		moneyLabel.TextColor3 = if money < 0 then C.Danger else C.Anis
+
+		local rep = math.clamp(Theme.num(s.reputation, 0), 0, 100)
+		repLabel.Text = string.format("Réputation %d", math.floor(rep + 0.5))
+		if rep ~= lastRep then
+			lastRep = rep
+			TweenService:Create(repFill, TweenInfo.new(0.3), { Size = UDim2.fromScale(math.max(rep / 100, 0.02), 1) }):Play()
+			repFill.BackgroundColor3 = if rep >= 40 then C.Anis elseif rep >= 20 then C.Warning else C.Danger
+		end
+
+		waitLabel.Text = string.format("En attente : %d", Theme.num(s.waitingCustomers, 0))
+
+		warning.Visible = s.persistence == false
+
+		openBtn.Visible = phase == "Preparation"
+		nextBtn.Visible = phase == "Bilan"
+		reportBtn.Visible = phase == "Bilan"
+	end
+
+	return {
+		update = update,
+		topColumn = topColumn,
+	}
+end
+
+return Hud

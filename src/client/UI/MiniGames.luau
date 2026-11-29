@@ -1,0 +1,521 @@
+--!strict
+-- Mini-jeux de service (MiniGameStart -> MiniGameResult(token, value)).
+--   slice : jauge à curseur aller-retour, précision 0..1 envoyée ;
+--   weigh : cadran de balance 0..ScaleMaxFactor × cible, grammes envoyés ;
+--   pay   : écran de TPE, envoie true.
+-- « Annuler » envoie nil. Le client ne fait que mesurer et transmettre : le serveur valide et décide.
+-- Arrêt : bouton, clic/toucher sur la jauge, Espace / Entrée, bouton A de la manette (B = annuler).
+
+local ContextActionService = game:GetService("ContextActionService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Format = require(Shared:WaitForChild("Format") :: ModuleScript)
+local Products = require(Shared:WaitForChild("Config"):WaitForChild("Products") :: ModuleScript)
+local GameConfig = require(Shared:WaitForChild("Config"):WaitForChild("GameConfig") :: ModuleScript)
+
+local Theme = require(script.Parent.Theme)
+local C = Theme.Colors
+
+local ACTION_STOP = "EpiMiniGameStop"
+local ACTION_CANCEL = "EpiMiniGameCancel"
+local FEEDBACK_SECONDS = 0.8
+
+export type MiniGames = {
+	start: (payload: any) -> (),
+	close: () -> (),
+	onOrderCleared: () -> (),
+	isOpen: () -> boolean,
+}
+
+type Session = {
+	token: string,
+	kind: string,
+	payload: any,
+	finished: boolean,
+}
+
+local MiniGames = {}
+
+-- Onde triangulaire 0 -> 1 -> 0 ; `cycles` = nombre d'allers-retours écoulés.
+local function triangle(cycles: number): number
+	local f = cycles % 1
+	return 1 - math.abs(1 - 2 * f)
+end
+
+-- Précision : 1 dans la zone parfaite centrale, puis décroît linéairement jusqu'à 0 au bord.
+local function slicePrecision(pos: number, targetWidth: number): number
+	local half = math.clamp(targetWidth / 2, 0, 0.49)
+	local d = math.abs(pos - 0.5)
+	if d <= half then
+		return 1
+	end
+	return math.clamp(1 - (d - half) / (0.5 - half), 0, 1)
+end
+
+local function inputHint(): (string, string)
+	local last = UserInputService:GetLastInputType()
+	if last.Name:find("Gamepad") then
+		return " (A)", " (B)"
+	elseif last == Enum.UserInputType.Keyboard or last.Name:find("Mouse") then
+		return " (Espace)", ""
+	end
+	return "", ""
+end
+
+function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
+	local cfg = GameConfig.MiniGames
+
+	local card: Frame = Theme.make("Frame", {
+		Name = "MiniGame",
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -12),
+		Size = UDim2.new(0.94, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = C.Black,
+		BackgroundTransparency = 0.02,
+		Visible = false,
+		Parent = gui,
+	})
+	Theme.make("UISizeConstraint", { MaxSize = Vector2.new(520, math.huge), Parent = card })
+	Theme.corner(card, 14)
+	Theme.stroke(card, C.Inox, 2, 0.3)
+	Theme.padding(card, 12)
+	Theme.vlist(card, 8)
+
+	local title = Theme.label({
+		Name = "Title",
+		FontFace = Theme.Font.Heavy,
+		TextSize = 20,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Size = UDim2.new(1, 0, 0, 24),
+		LayoutOrder = 1,
+		Parent = card,
+	})
+	local instruction = Theme.label({
+		Name = "Instruction",
+		TextColor3 = C.Inox,
+		TextSize = 15,
+		TextWrapped = true,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = 2,
+		Parent = card,
+	})
+	local stage: Frame = Theme.make("Frame", {
+		Name = "Stage",
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		LayoutOrder = 3,
+		Parent = card,
+	})
+	local feedback = Theme.label({
+		Name = "Feedback",
+		FontFace = Theme.Font.Bold,
+		TextSize = 17,
+		TextColor3 = C.Anis,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Size = UDim2.new(1, 0, 0, 22),
+		LayoutOrder = 4,
+		Visible = false,
+		Parent = card,
+	})
+	local buttons: Frame = Theme.make("Frame", {
+		Name = "Buttons",
+		Size = UDim2.new(1, 0, 0, 48),
+		BackgroundTransparency = 1,
+		LayoutOrder = 5,
+		Parent = card,
+	})
+	Theme.hlist(buttons, 8)
+	local primaryBtn = Theme.button("Arrêter", "primary", {
+		Name = "Primary",
+		Size = UDim2.new(0.62, -4, 1, 0),
+		LayoutOrder = 1,
+		Modal = true, -- libère la souris en vue verrouillée
+		Parent = buttons,
+	})
+	local cancelBtn = Theme.button("Annuler", "secondary", {
+		Name = "Cancel",
+		Size = UDim2.new(0.38, -4, 1, 0),
+		LayoutOrder = 2,
+		Parent = buttons,
+	})
+
+	local session: Session? = nil
+	local renderConn: RBXScriptConnection? = nil
+	local stageContent: Instance? = nil
+	local position = 0 -- position du curseur / de l'aiguille, 0..1
+	local maxWeight = 0
+
+	local function unbind()
+		if renderConn then
+			renderConn:Disconnect()
+			renderConn = nil
+		end
+		ContextActionService:UnbindAction(ACTION_STOP)
+		ContextActionService:UnbindAction(ACTION_CANCEL)
+	end
+
+	local function close()
+		unbind()
+		session = nil
+		card.Visible = false
+		if stageContent then
+			stageContent:Destroy()
+			stageContent = nil
+		end
+	end
+
+	local function finish(value: any)
+		local cur = session
+		if not cur or cur.finished then
+			return
+		end
+		cur.finished = true
+		unbind()
+		ctx.sendMiniGameResult(cur.token, value)
+		if value == nil then
+			close()
+			return
+		end
+		Theme.setEnabled(primaryBtn, false)
+		Theme.setEnabled(cancelBtn, false)
+		feedback.Visible = true
+		if cur.kind == "slice" then
+			feedback.Text = string.format("Précision : %d %%", math.floor((value :: number) * 100 + 0.5))
+		elseif cur.kind == "weigh" then
+			feedback.Text = "Pesé : " .. Format.Quantity("kg", value :: number)
+		else
+			feedback.Text = "Paiement envoyé"
+		end
+		task.delay(FEEDBACK_SECONDS, function()
+			if session == cur then
+				close()
+			end
+		end)
+	end
+
+	local function stop()
+		local cur = session
+		if not cur or cur.finished then
+			return
+		end
+		if cur.kind == "slice" then
+			local precision = slicePrecision(position, cfg.SliceTargetWidth)
+			finish(math.floor(precision * 1000 + 0.5) / 1000)
+		elseif cur.kind == "weigh" then
+			finish(math.floor(position * maxWeight + 0.5))
+		elseif cur.kind == "pay" then
+			finish(true)
+		end
+	end
+
+	local function cancel()
+		finish(nil)
+	end
+
+	Theme.onClick(primaryBtn, stop)
+	Theme.onClick(cancelBtn, cancel)
+
+	local function onStopAction(_: string, state: Enum.UserInputState, _: InputObject): Enum.ContextActionResult
+		if state == Enum.UserInputState.Begin then
+			stop()
+		end
+		return Enum.ContextActionResult.Sink
+	end
+	local function onCancelAction(_: string, state: Enum.UserInputState, _: InputObject): Enum.ContextActionResult
+		if state == Enum.UserInputState.Begin then
+			cancel()
+		end
+		return Enum.ContextActionResult.Sink
+	end
+
+	-- Zone cliquable qui arrête aussi le mini-jeu.
+	local function clickArea(height: number): TextButton
+		local area: TextButton = Theme.make("TextButton", {
+			Name = "Area",
+			Text = "",
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, height),
+			Selectable = false,
+			Parent = stage,
+		})
+		area.Activated:Connect(stop)
+		return area
+	end
+
+	-- Rayon du cadran : conteneur carré centré sur le pivot, tourné de `angle` degrés.
+	local function ray(dial: Frame, angle: number, color: Color3, width: number, from: number, to: number, z: number)
+		local holder: Frame = Theme.make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 1),
+			SizeConstraint = Enum.SizeConstraint.RelativeYY,
+			Size = UDim2.fromScale(2, 2),
+			BackgroundTransparency = 1,
+			Rotation = angle,
+			ZIndex = z,
+			Parent = dial,
+		})
+		-- `from`/`to` : fractions du rayon (0 = pivot, 1 = bord)
+		Theme.make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.fromScale(0.5, 0.5 - to / 2),
+			Size = UDim2.new(0, width, (to - from) / 2, 0),
+			BackgroundColor3 = color,
+			BorderSizePixel = 0,
+			ZIndex = z,
+			Parent = holder,
+		})
+		return holder
+	end
+
+	local function buildSlice(): (Instance, (number) -> ())
+		local area = clickArea(64)
+		local bar: Frame = Theme.make("Frame", {
+			Name = "Gauge",
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.fromScale(0, 0.5),
+			Size = UDim2.new(1, 0, 0, 40),
+			BackgroundColor3 = C.CardHi,
+			Parent = area,
+		})
+		Theme.corner(bar, 8)
+		local zone: Frame = Theme.make("Frame", {
+			Name = "Target",
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.fromScale(0.5, 0),
+			Size = UDim2.fromScale(cfg.SliceTargetWidth, 1),
+			BackgroundColor3 = C.Anis,
+			Parent = bar,
+		})
+		Theme.corner(zone, 6)
+		local cursor: Frame = Theme.make("Frame", {
+			Name = "Cursor",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0, 0.5),
+			Size = UDim2.new(0, 8, 1, 16),
+			BackgroundColor3 = C.OffWhite,
+			ZIndex = 3,
+			Parent = bar,
+		})
+		Theme.corner(cursor, 4)
+		Theme.stroke(cursor, C.Black, 2, 0)
+		return area, function(p: number)
+			cursor.Position = UDim2.fromScale(p, 0.5)
+		end
+	end
+
+	local function buildWeigh(payload: any): (Instance, (number) -> ())
+		local targetQty = Theme.num(payload.targetQty, 0)
+		local unit = if type(payload.unit) == "string" then payload.unit else "kg"
+		local area = clickArea(150)
+		local dial: Frame = Theme.make("Frame", {
+			Name = "Dial",
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.fromScale(0.5, 0),
+			Size = UDim2.new(1, 0, 0, 118),
+			BackgroundTransparency = 1,
+			ClipsDescendants = true,
+			Parent = area,
+		})
+		Theme.make("UIAspectRatioConstraint", { AspectRatio = 2, Parent = dial })
+		local face: Frame = Theme.make("Frame", {
+			Name = "Face",
+			SizeConstraint = Enum.SizeConstraint.RelativeYY,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 1),
+			Size = UDim2.fromScale(2, 2),
+			BackgroundColor3 = C.OffWhite,
+			ZIndex = 1,
+			Parent = dial,
+		})
+		Theme.round(face)
+		Theme.stroke(face, C.InoxDark, 4, 0)
+
+		local function angleOf(fraction: number): number
+			return -90 + 180 * math.clamp(fraction, 0, 1)
+		end
+		-- Graduations
+		for i = 0, 10 do
+			ray(dial, angleOf(i / 10), C.InoxDark, if i % 5 == 0 then 3 else 2, 0.84, 0.97, 2)
+		end
+		-- Zone de tolérance autour de la cible
+		local targetFraction = if maxWeight > 0 then targetQty / maxWeight else 0.5
+		local tol = cfg.ScaleTolerance
+		local lo, hi = targetFraction * (1 - tol), targetFraction * (1 + tol)
+		local steps = 8
+		for i = 0, steps do
+			ray(dial, angleOf(lo + (hi - lo) * i / steps), C.Anis, 4, 0.7, 0.97, 3)
+		end
+		ray(dial, angleOf(targetFraction), C.AnisDark, 5, 0.6, 1, 4)
+		-- Aiguille
+		local needle = ray(dial, angleOf(0), C.Danger, 4, 0, 0.92, 6)
+		local hub: Frame = Theme.make("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 1),
+			Size = UDim2.fromOffset(18, 18),
+			BackgroundColor3 = C.Black,
+			ZIndex = 7,
+			Parent = dial,
+		})
+		Theme.round(hub)
+
+		local readout = Theme.label({
+			Name = "Readout",
+			AnchorPoint = Vector2.new(0.5, 1),
+			Position = UDim2.fromScale(0.5, 1),
+			Size = UDim2.new(1, 0, 0, 26),
+			FontFace = Theme.Font.Heavy,
+			TextSize = 20,
+			RichText = true,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Parent = area,
+		})
+		local targetText = Format.Quantity(unit, targetQty)
+		return area, function(p: number)
+			needle.Rotation = angleOf(p)
+			readout.Text = string.format(
+				'<font color="%s">Cible %s</font>   ·   %s',
+				Theme.hex(C.Anis),
+				targetText,
+				Format.Quantity(unit, math.floor(p * maxWeight + 0.5))
+			)
+		end
+	end
+
+	local function buildPay(payload: any): Instance
+		local screen: Frame = Theme.make("Frame", {
+			Name = "Terminal",
+			Size = UDim2.new(1, 0, 0, 100),
+			BackgroundColor3 = Color3.fromRGB(18, 22, 20),
+			Parent = stage,
+		})
+		Theme.corner(screen, 10)
+		Theme.stroke(screen, C.Inox, 3, 0)
+		Theme.vlist(screen, 2, Enum.HorizontalAlignment.Center).VerticalAlignment = Enum.VerticalAlignment.Center
+		Theme.label({
+			Text = "Montant à encaisser",
+			TextColor3 = C.Inox,
+			TextSize = 15,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Size = UDim2.new(1, 0, 0, 20),
+			LayoutOrder = 1,
+			Parent = screen,
+		})
+		Theme.label({
+			Text = Format.Money(Theme.num(payload.total, 0)),
+			TextColor3 = C.Anis,
+			FontFace = Theme.Font.Heavy,
+			TextSize = 36,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Size = UDim2.new(1, 0, 0, 44),
+			LayoutOrder = 2,
+			Parent = screen,
+		})
+		return screen
+	end
+
+	local function start(payload: any)
+		if type(payload) ~= "table" or type(payload.token) ~= "string" then
+			return
+		end
+		local kind = payload.kind
+		if kind ~= "slice" and kind ~= "weigh" and kind ~= "pay" then
+			return
+		end
+		-- Un nouveau mini-jeu remplace l'éventuel précédent (sans envoi : le serveur a émis un nouveau jeton).
+		close()
+
+		local cur: Session = { token = payload.token, kind = kind, payload = payload, finished = false }
+		session = cur
+		position = 0
+		feedback.Visible = false
+		Theme.setEnabled(primaryBtn, true)
+		Theme.setEnabled(cancelBtn, true)
+
+		local productName = payload.productName
+		if type(productName) ~= "string" and type(payload.productId) == "string" then
+			local product = Products.Get(payload.productId)
+			productName = if product then product.name else nil
+		end
+		local nameSuffix = if type(productName) == "string" then " — " .. productName else ""
+
+		local stopHint, cancelHint = inputHint()
+		local setPosition: ((number) -> ())? = nil
+		local speed = 0
+
+		if kind == "slice" then
+			title.Text = "Trancheuse" .. nameSuffix
+			instruction.Text = "Arrêtez le curseur dans la zone verte."
+			primaryBtn.Text = "Arrêter" .. stopHint
+			local content, setter = buildSlice()
+			stageContent, setPosition = content, setter
+			speed = cfg.SliceCursorSpeed
+		elseif kind == "weigh" then
+			local unit = if type(payload.unit) == "string" then payload.unit else "kg"
+			maxWeight = cfg.ScaleMaxFactor * Theme.num(payload.targetQty, 0)
+			title.Text = "Balance" .. nameSuffix
+			instruction.Text = "Arrêtez l'aiguille sur " .. Format.Quantity(unit, Theme.num(payload.targetQty, 0)) .. "."
+			primaryBtn.Text = "Arrêter" .. stopHint
+			local content, setter = buildWeigh(payload)
+			stageContent, setPosition = content, setter
+			speed = cfg.ScaleSpeed
+		else
+			title.Text = "Terminal de paiement"
+			instruction.Text = "Validez le paiement sur le terminal."
+			primaryBtn.Text = "Valider le paiement" .. (if stopHint == " (Espace)" then " (Entrée)" else stopHint)
+			stageContent = buildPay(payload)
+		end
+		cancelBtn.Text = "Annuler" .. cancelHint
+		card.Visible = true
+
+		ContextActionService:BindActionAtPriority(
+			ACTION_STOP,
+			onStopAction,
+			false,
+			Enum.ContextActionPriority.High.Value,
+			Enum.KeyCode.Space,
+			Enum.KeyCode.Return,
+			Enum.KeyCode.ButtonA
+		)
+		ContextActionService:BindActionAtPriority(
+			ACTION_CANCEL,
+			onCancelAction,
+			false,
+			Enum.ContextActionPriority.High.Value,
+			Enum.KeyCode.ButtonB
+		)
+
+		local setter = setPosition
+		if setter then
+			setter(0)
+			local elapsed = 0
+			renderConn = RunService.RenderStepped:Connect(function(dt: number)
+				elapsed += dt
+				position = triangle(elapsed * speed)
+				setter(position)
+			end)
+		end
+	end
+
+	return {
+		start = start,
+		close = close,
+		-- La commande a disparu (client parti…) : le jeton n'a plus d'objet, on ferme sans envoyer.
+		onOrderCleared = function()
+			if session then
+				close()
+			end
+		end,
+		isOpen = function(): boolean
+			return session ~= nil
+		end,
+	}
+end
+
+return MiniGames

@@ -1,1 +1,143 @@
-print("Hello world, from client!")
+--!strict
+-- Client de L'Epi Se Rit (V1) : construit l'interface et la relie au contrat réseau (src/shared/Net.luau).
+-- Le client affiche l'état reçu du serveur et envoie des demandes ; il ne décide jamais d'un résultat.
+
+local ContextActionService = game:GetService("ContextActionService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Net = require(Shared:WaitForChild("Net") :: ModuleScript)
+
+local UI = script:WaitForChild("UI")
+local Theme = require(UI:WaitForChild("Theme") :: ModuleScript)
+local Toasts = require(UI:WaitForChild("Toasts") :: ModuleScript)
+local Hud = require(UI:WaitForChild("Hud") :: ModuleScript)
+local OrderPanel = require(UI:WaitForChild("OrderPanel") :: ModuleScript)
+local MiniGames = require(UI:WaitForChild("MiniGames") :: ModuleScript)
+local Tablet = require(UI:WaitForChild("Tablet") :: ModuleScript)
+local Reports = require(UI:WaitForChild("Reports") :: ModuleScript)
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- ScreenGuis (ordre d'affichage croissant)
+local hudGui = Theme.screenGui("EpiHud", 5, playerGui)
+local tabletGui = Theme.screenGui("EpiTablet", 10, playerGui)
+local reportsGui = Theme.screenGui("EpiReports", 15, playerGui)
+local miniGameGui = Theme.screenGui("EpiMiniGame", 20, playerGui)
+local toastsGui = Theme.screenGui("EpiToasts", 30, playerGui)
+
+local miniGameResult = Net.Event("MiniGameResult")
+
+local state: { [string]: any }? = nil
+
+local toasts = Toasts.new(toastsGui)
+
+-- Appelle une RemoteFunction du contrat ; renvoie (ok, message) et affiche le message en toast.
+local function request(name: string, ...: any): (boolean, string)
+	local remote = Net.Func(name)
+	local called, ok, message = pcall(remote.InvokeServer, remote, ...)
+	if not called then
+		toasts.show("Le serveur ne répond pas. Réessayez.", "error")
+		return false, ""
+	end
+	local success = ok == true
+	local text = if type(message) == "string" then message else ""
+	if text ~= "" then
+		toasts.show(text, if success then "success" else "error")
+	end
+	return success, text
+end
+
+local ctx = {
+	request = request,
+	toast = toasts.show,
+	getState = function()
+		return state
+	end,
+	sendMiniGameResult = function(token: string, value: any)
+		if value == nil then
+			miniGameResult:FireServer(token)
+		else
+			miniGameResult:FireServer(token, value)
+		end
+	end,
+}
+
+local tablet = Tablet.new(tabletGui, ctx)
+local reports = Reports.new(reportsGui, ctx)
+local miniGames = MiniGames.new(miniGameGui, ctx)
+local orderPanel = OrderPanel.new(hudGui)
+local hud = Hud.new(hudGui, ctx, {
+	toggleTablet = tablet.toggle,
+	openDayReport = reports.openDay,
+})
+
+-- Le panneau de commande et les toasts se placent sous la colonne du HUD (dont la hauteur varie).
+local function placeUnderHud()
+	local y = hud.topColumn.AbsoluteSize.Y + 16
+	orderPanel.setTopOffset(y)
+	toasts.setTopOffset(y)
+end
+hud.topColumn:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeUnderHud)
+placeUnderHud()
+
+-- Raccourci Tablette : T au clavier, Y à la manette.
+ContextActionService:BindAction("EpiToggleTablet", function(_: string, inputState: Enum.UserInputState, _: InputObject)
+	if inputState == Enum.UserInputState.Begin then
+		tablet.toggle()
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end, false, Enum.KeyCode.T, Enum.KeyCode.ButtonY)
+
+-- État du commerce
+local stateVersion = 0
+local function applyState(s: any)
+	if type(s) ~= "table" then
+		return
+	end
+	state = s
+	stateVersion += 1
+	hud.update(s)
+	tablet.onState(s)
+	reports.onState(s)
+end
+
+Net.Event("StateChanged").OnClientEvent:Connect(applyState)
+Net.Event("OrderUpdated").OnClientEvent:Connect(function(order: any)
+	orderPanel.update(order)
+	if type(order) ~= "table" then
+		miniGames.onOrderCleared()
+	end
+end)
+Net.Event("MiniGameStart").OnClientEvent:Connect(function(payload: any)
+	miniGames.start(payload)
+end)
+Net.Event("Notify").OnClientEvent:Connect(function(text: any, kind: any)
+	if type(text) == "string" then
+		toasts.show(text, if type(kind) == "string" then kind else "info")
+	end
+end)
+Net.Event("DayReport").OnClientEvent:Connect(function(data: any)
+	reports.pushDay(data)
+end)
+Net.Event("MonthReport").OnClientEvent:Connect(function(data: any)
+	reports.pushMonth(data)
+end)
+Net.Event("GameOver").OnClientEvent:Connect(function(data: any)
+	reports.pushGameOver(data)
+end)
+
+-- État initial : on ne l'applique que si aucun StateChanged plus récent n'est arrivé entre-temps.
+task.spawn(function()
+	local versionBefore = stateVersion
+	local getState = Net.Func("GetState")
+	local ok, snapshot = pcall(getState.InvokeServer, getState)
+	if ok and stateVersion == versionBefore then
+		applyState(snapshot)
+	elseif not ok then
+		toasts.show("Impossible de récupérer l'état de la boutique.", "error")
+	end
+end)

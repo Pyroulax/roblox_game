@@ -1,0 +1,296 @@
+--!strict
+-- Panneau de la commande en cours (événement OrderUpdated) :
+-- client, statut, barre de patience, prochaine action (hint), lignes avec étapes, total.
+
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Format = require(Shared:WaitForChild("Format") :: ModuleScript)
+local Products = require(Shared:WaitForChild("Config"):WaitForChild("Products") :: ModuleScript)
+
+local Theme = require(script.Parent.Theme)
+local C = Theme.Colors
+
+export type OrderPanel = {
+	update: (order: any) -> (),
+	setTopOffset: (y: number) -> (),
+}
+
+local OrderPanel = {}
+
+local function patienceColor(p: number): Color3
+	if p > 0.5 then
+		return C.Warning:Lerp(C.Anis, (p - 0.5) / 0.5)
+	end
+	return C.Danger:Lerp(C.Warning, p / 0.5)
+end
+
+local function stepsText(item: any): string
+	local product = if type(item.productId) == "string" then Products.Get(item.productId) else nil
+	local takeStation = if product then product.takeStation else nil
+	local steps = if type(item.steps) == "table" then item.steps else {}
+	local stepIndex = Theme.num(item.stepIndex, 1)
+	local parts = {}
+	for i, step in steps do
+		local name = Theme.stepName(tostring(step), takeStation)
+		if i < stepIndex or item.done == true then
+			table.insert(parts, string.format('<font color="%s">%s ✓</font>', Theme.hex(C.Anis), name))
+		elseif i == stepIndex and item.failed ~= true then
+			table.insert(parts, string.format("<b>%s</b>", name))
+		else
+			table.insert(parts, string.format('<font color="%s">%s</font>', Theme.hex(C.InoxDark), name))
+		end
+	end
+	return table.concat(parts, "  ›  ")
+end
+
+local function signature(order: any): string
+	local parts = {}
+	if type(order.items) == "table" then
+		for _, item in order.items do
+			table.insert(parts, table.concat({
+				tostring(item.productId),
+				tostring(item.qty),
+				tostring(item.stepIndex),
+				tostring(item.done),
+				tostring(item.failed),
+				tostring(item.actualQty),
+				tostring(item.linePrice),
+			}, ":"))
+		end
+	end
+	return table.concat(parts, "|")
+end
+
+function OrderPanel.new(gui: ScreenGui): OrderPanel
+	local root: Frame = Theme.make("Frame", {
+		Name = "OrderPanel",
+		Position = UDim2.new(0, 12, 0, 64),
+		Size = UDim2.new(0.3, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = C.Black,
+		BackgroundTransparency = 0.06,
+		Visible = false,
+		Parent = gui,
+	})
+	Theme.make("UISizeConstraint", { MinSize = Vector2.new(230, 0), MaxSize = Vector2.new(330, math.huge), Parent = root })
+	Theme.corner(root, 12)
+	Theme.stroke(root, C.Anis, 1.5, 0.35)
+	Theme.padding(root, 10)
+	Theme.vlist(root, 6)
+
+	local title = Theme.label({
+		Name = "Customer",
+		FontFace = Theme.Font.Bold,
+		TextSize = 18,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Size = UDim2.new(1, 0, 0, 22),
+		LayoutOrder = 1,
+		Parent = root,
+	})
+	local status = Theme.label({
+		Name = "Status",
+		TextColor3 = C.Inox,
+		TextSize = 14,
+		Size = UDim2.new(1, 0, 0, 16),
+		LayoutOrder = 2,
+		Parent = root,
+	})
+
+	local patienceBar: Frame = Theme.make("Frame", {
+		Name = "Patience",
+		BackgroundColor3 = C.CardHi,
+		Size = UDim2.new(1, 0, 0, 8),
+		LayoutOrder = 3,
+		Parent = root,
+	})
+	Theme.round(patienceBar)
+	local patienceFill: Frame = Theme.make("Frame", {
+		Name = "Fill",
+		BackgroundColor3 = C.Anis,
+		Size = UDim2.fromScale(1, 1),
+		Parent = patienceBar,
+	})
+	Theme.round(patienceFill)
+
+	local hintFrame: Frame = Theme.make("Frame", {
+		Name = "Hint",
+		BackgroundColor3 = C.Anis,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = 4,
+		Parent = root,
+	})
+	Theme.corner(hintFrame, 8)
+	local hintLabel = Theme.label({
+		TextColor3 = C.Black,
+		FontFace = Theme.Font.Bold,
+		TextSize = 15,
+		TextWrapped = true,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Parent = hintFrame,
+	})
+	Theme.padding(hintLabel, 6, 8)
+
+	local lines: Frame = Theme.make("Frame", {
+		Name = "Lines",
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		LayoutOrder = 5,
+		Parent = root,
+	})
+	Theme.vlist(lines, 6)
+
+	local totalLabel = Theme.label({
+		Name = "Total",
+		FontFace = Theme.Font.Bold,
+		TextSize = 17,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Size = UDim2.new(1, 0, 0, 22),
+		LayoutOrder = 6,
+		Parent = root,
+	})
+
+	local lastSignature = ""
+	local lastPatience = -1
+
+	local function buildLines(order: any)
+		for _, child in lines:GetChildren() do
+			if child:IsA("GuiObject") then
+				child:Destroy()
+			end
+		end
+		if type(order.items) ~= "table" then
+			return
+		end
+		for i, item in order.items do
+			local row: Frame = Theme.make("Frame", {
+				Name = "Line" .. i,
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				LayoutOrder = i,
+				Parent = lines,
+			})
+			local failed = item.failed == true
+			local done = item.done == true and not failed
+			local dot: Frame = Theme.make("Frame", {
+				Name = "State",
+				BackgroundColor3 = if failed then C.Danger elseif done then C.Anis else C.CardHi,
+				Size = UDim2.fromOffset(22, 22),
+				Position = UDim2.fromOffset(0, 1),
+				Parent = row,
+			})
+			Theme.round(dot)
+			Theme.label({
+				Text = if failed then "✕" elseif done then "✓" else tostring(i),
+				TextColor3 = if done then C.Black else C.OffWhite,
+				FontFace = Theme.Font.Bold,
+				TextSize = 14,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				Size = UDim2.fromScale(1, 1),
+				Parent = dot,
+			})
+
+			local textCol: Frame = Theme.make("Frame", {
+				Position = UDim2.fromOffset(30, 0),
+				Size = UDim2.new(1, -30, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				Parent = row,
+			})
+			Theme.vlist(textCol, 2)
+			local unit = if type(item.unit) == "string" then item.unit else "piece"
+			local name = if type(item.name) == "string" then item.name else tostring(item.productId)
+			Theme.label({
+				Text = Format.Quantity(unit, Theme.num(item.qty, 0)) .. " " .. name,
+				FontFace = Theme.Font.Bold,
+				TextSize = 16,
+				TextWrapped = true,
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				LayoutOrder = 1,
+				Parent = textCol,
+			})
+			local detail: string
+			if failed then
+				detail = string.format('<font color="%s">Rupture de stock</font>', Theme.hex(C.Danger))
+			else
+				detail = stepsText(item)
+				local extras = {}
+				if type(item.actualQty) == "number" and unit == "kg" then
+					table.insert(extras, "pesé : " .. Format.Quantity(unit, item.actualQty))
+				end
+				if type(item.linePrice) == "number" then
+					table.insert(extras, Format.Money(item.linePrice))
+				end
+				if #extras > 0 then
+					detail ..= string.format('<font color="%s">  ·  %s</font>', Theme.hex(C.Inox), table.concat(extras, "  ·  "))
+				end
+			end
+			Theme.label({
+				Text = detail,
+				RichText = true,
+				TextColor3 = C.OffWhite,
+				TextSize = 14,
+				TextWrapped = true,
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				LayoutOrder = 2,
+				Parent = textCol,
+			})
+		end
+	end
+
+	local function update(order: any)
+		if type(order) ~= "table" then
+			root.Visible = false
+			lastSignature = ""
+			lastPatience = -1
+			return
+		end
+		root.Visible = true
+		local customer = if type(order.customerName) == "string" then order.customerName else "Client"
+		title.Text = "Commande de " .. customer
+		if order.status == "ReadyToPay" then
+			status.Text = "À encaisser au TPE"
+			status.TextColor3 = C.Anis
+		else
+			status.Text = "En préparation"
+			status.TextColor3 = C.Inox
+		end
+
+		local patience = math.clamp(Theme.num(order.patience, 1), 0, 1)
+		if patience ~= lastPatience then
+			lastPatience = patience
+			TweenService:Create(patienceFill, TweenInfo.new(0.4), {
+				Size = UDim2.fromScale(math.max(patience, 0.01), 1),
+				BackgroundColor3 = patienceColor(patience),
+			}):Play()
+		end
+
+		local hint = if type(order.hint) == "string" then order.hint else ""
+		hintFrame.Visible = hint ~= ""
+		hintLabel.Text = "→ " .. hint
+
+		local sig = signature(order)
+		if sig ~= lastSignature then
+			lastSignature = sig
+			buildLines(order)
+		end
+
+		totalLabel.Text = "Total : " .. Format.Money(Theme.num(order.total, 0))
+	end
+
+	return {
+		update = update,
+		setTopOffset = function(y: number)
+			root.Position = UDim2.new(0, 12, 0, y)
+		end,
+	}
+end
+
+return OrderPanel
