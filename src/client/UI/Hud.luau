@@ -158,11 +158,25 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeActions)
 	placeActions()
 
-	local openBtn = Theme.button("Ouvrir la boutique", "primary", { Name = "OpenShop", LayoutOrder = 1, Visible = false, Parent = actions })
-	local nextBtn = Theme.button("Journée suivante", "primary", { Name = "NextDay", LayoutOrder = 2, Visible = false, Parent = actions })
-	local reportBtn = Theme.button("Voir le bilan", "secondary", { Name = "DayReport", LayoutOrder = 3, Visible = false, Parent = actions })
-	local tabletText = if UserInputService.KeyboardEnabled then "Tablette (T)" else "Tablette"
-	local tabletBtn = Theme.button(tabletText, "secondary", { Name = "Tablet", LayoutOrder = 4, Parent = actions })
+	-- En première personne la souris est verrouillée : chaque bouton a aussi une touche (affichée au clavier).
+	local kb = UserInputService.KeyboardEnabled
+	local openBtn = Theme.button(if kb then "Ouvrir la boutique (O)" else "Ouvrir la boutique", "primary", { Name = "OpenShop", LayoutOrder = 1, Visible = false, Parent = actions })
+	local nextBtn = Theme.button(if kb then "Journée suivante (N)" else "Journée suivante", "primary", { Name = "NextDay", LayoutOrder = 2, Visible = false, Parent = actions })
+	local reportBtn = Theme.button(if kb then "Voir le bilan (B)" else "Voir le bilan", "secondary", { Name = "DayReport", LayoutOrder = 3, Visible = false, Parent = actions })
+	local tabletBtn = Theme.button(if kb then "Tablette (T)" else "Tablette", "secondary", { Name = "Tablet", LayoutOrder = 4, Parent = actions })
+	if kb then
+		Theme.make("TextLabel", {
+			Name = "MouseHint",
+			LayoutOrder = 5,
+			Size = UDim2.new(1, 0, 0, 18),
+			BackgroundTransparency = 1,
+			Text = "M : libérer la souris",
+			TextColor3 = C.OffWhite,
+			TextStrokeTransparency = 0.4,
+			TextScaled = true,
+			Parent = actions,
+		})
+	end
 
 	Theme.onClick(openBtn, function()
 		ctx.request("StartDay")

@@ -109,6 +109,71 @@ ContextActionService:BindAction("EpiToggleTablet", function(_: string, inputStat
 	return Enum.ContextActionResult.Pass
 end, false, Enum.KeyCode.T, Enum.KeyCode.ButtonY)
 
+-- Première personne : la souris est verrouillée, donc les boutons du HUD ont aussi des touches.
+-- O = ouvrir la boutique, N = journée suivante, B = voir le bilan ; X à la manette = action principale.
+local function phase(): string
+	return if type(state) == "table" and type(state.phase) == "string" then state.phase else ""
+end
+local function mainAction(): boolean
+	if cursor.anyOpen() then
+		return false -- une fenêtre est ouverte : elle gère ses propres touches
+	end
+	local p = phase()
+	if p == "Preparation" then
+		ctx.request("StartDay")
+		return true
+	elseif p == "Bilan" then
+		ctx.request("NextDay")
+		return true
+	end
+	return false
+end
+ContextActionService:BindAction("EpiHudOpen", function(_: string, inputState: Enum.UserInputState, _: InputObject)
+	if inputState == Enum.UserInputState.Begin and phase() == "Preparation" and mainAction() then
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end, false, Enum.KeyCode.O)
+ContextActionService:BindAction("EpiHudNext", function(_: string, inputState: Enum.UserInputState, _: InputObject)
+	if inputState == Enum.UserInputState.Begin and phase() == "Bilan" and mainAction() then
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end, false, Enum.KeyCode.N)
+ContextActionService:BindAction("EpiHudMain", function(_: string, inputState: Enum.UserInputState, _: InputObject)
+	if inputState == Enum.UserInputState.Begin and mainAction() then
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end, false, Enum.KeyCode.ButtonX)
+ContextActionService:BindAction("EpiHudReport", function(_: string, inputState: Enum.UserInputState, _: InputObject)
+	if inputState == Enum.UserInputState.Begin and phase() == "Bilan" and not cursor.anyOpen() then
+		reports.openDay()
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end, false, Enum.KeyCode.B)
+
+-- Libérer la souris : M bascule, Alt gauche maintenu libère temporairement (pour cliquer sur le HUD).
+local mouseToggled = false
+local altHeld = false
+local mouseFreeChanged = Instance.new("BindableEvent")
+cursor.track(mouseFreeChanged.Event, function()
+	return mouseToggled or altHeld
+end)
+ContextActionService:BindAction("EpiFreeMouse", function(_: string, inputState: Enum.UserInputState, input: InputObject)
+	if input.KeyCode == Enum.KeyCode.M then
+		if inputState == Enum.UserInputState.Begin then
+			mouseToggled = not mouseToggled
+			mouseFreeChanged:Fire()
+		end
+	elseif input.KeyCode == Enum.KeyCode.LeftAlt then
+		altHeld = inputState == Enum.UserInputState.Begin
+		mouseFreeChanged:Fire()
+	end
+	return Enum.ContextActionResult.Pass
+end, false, Enum.KeyCode.M, Enum.KeyCode.LeftAlt)
+
 -- État du commerce
 local stateVersion = 0
 local function applyState(s: any)
