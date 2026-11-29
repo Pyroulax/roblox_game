@@ -1,0 +1,560 @@
+{
+  "CarteBancaire__carte": {
+    "rgb": [
+      38,
+      84,
+      160
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "CarteBancaire__chiffres": {
+    "rgb": [
+      230,
+      234,
+      240
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "CarteBancaire__puce": {
+    "rgb": [
+      212,
+      176,
+      84
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "PapierBoucher__etiquette": {
+    "rgb": [
+      176,
+      204,
+      64
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "PapierBoucher__papier": {
+    "rgb": [
+      246,
+      242,
+      232
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "PapierBoucher__rabats": {
+    "rgb": [
+      236,
+      231,
+      218
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "SacKraft__interieur": {
+    "rgb": [
+      150,
+      114,
+      74
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "SacKraft__poignees": {
+    "rgb": [
+      176,
+      136,
+      88
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "SacKraft__revers": {
+    "rgb": [
+      184,
+      144,
+      94
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "SacKraft__sac": {
+    "rgb": [
+      196,
+      156,
+      104
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "Tranche": {
+    "rgb": [
+      236,
+      236,
+      236
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "coppa__boyau": {
+    "rgb": [
+      128,
+      40,
+      46
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "coppa__coupe": {
+    "rgb": [
+      150,
+      52,
+      58
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "coppa__ficelle": {
+    "rgb": [
+      232,
+      222,
+      190
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "gnocchis__barquette": {
+    "rgb": [
+      204,
+      208,
+      214
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "gnocchis__gnocchis": {
+    "rgb": [
+      246,
+      236,
+      206
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "gnocchis__sauge": {
+    "rgb": [
+      112,
+      140,
+      96
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "gorgonzola__alu": {
+    "rgb": [
+      205,
+      210,
+      216
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "gorgonzola__coupe": {
+    "rgb": [
+      232,
+      228,
+      204
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "gorgonzola__pate": {
+    "rgb": [
+      226,
+      222,
+      196
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "gorgonzola__veines": {
+    "rgb": [
+      86,
+      122,
+      92
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "jambon_parme__chair": {
+    "rgb": [
+      214,
+      120,
+      118
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "jambon_parme__couenne": {
+    "rgb": [
+      196,
+      138,
+      74
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "jambon_parme__ficelle": {
+    "rgb": [
+      232,
+      222,
+      190
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "jambon_parme__gras": {
+    "rgb": [
+      246,
+      236,
+      222
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "jambon_parme__os": {
+    "rgb": [
+      238,
+      228,
+      205
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "lasagnes__barquette": {
+    "rgb": [
+      204,
+      208,
+      214
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "lasagnes__basilic": {
+    "rgb": [
+      64,
+      132,
+      52
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "lasagnes__gratin": {
+    "rgb": [
+      214,
+      120,
+      60
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "lasagnes__sauce": {
+    "rgb": [
+      176,
+      46,
+      34
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "mortadelle__boyau": {
+    "rgb": [
+      214,
+      140,
+      128
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "mortadelle__coupe": {
+    "rgb": [
+      236,
+      170,
+      170
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "mortadelle__ficelle": {
+    "rgb": [
+      205,
+      60,
+      55
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "mortadelle__lardons": {
+    "rgb": [
+      250,
+      246,
+      238
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "mozzarella__bac": {
+    "rgb": [
+      200,
+      226,
+      240
+    ],
+    "material": "plastic",
+    "transparency": 0.35
+  },
+  "mozzarella__boule": {
+    "rgb": [
+      248,
+      248,
+      244
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "mozzarella__petit_lait": {
+    "rgb": [
+      236,
+      240,
+      236
+    ],
+    "material": "food",
+    "transparency": 0.3
+  },
+  "parmesan__croute": {
+    "rgb": [
+      194,
+      138,
+      60
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "parmesan__inscription": {
+    "rgb": [
+      150,
+      100,
+      44
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "parmesan__pate": {
+    "rgb": [
+      236,
+      210,
+      140
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "pecorino__croute": {
+    "rgb": [
+      212,
+      176,
+      108
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "pecorino__pate": {
+    "rgb": [
+      240,
+      226,
+      186
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "raviolis__barquette": {
+    "rgb": [
+      204,
+      208,
+      214
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "raviolis__herbes": {
+    "rgb": [
+      70,
+      120,
+      50
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "raviolis__pates": {
+    "rgb": [
+      244,
+      222,
+      160
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "salami__coupe": {
+    "rgb": [
+      168,
+      60,
+      62
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "salami__ficelle": {
+    "rgb": [
+      232,
+      222,
+      190
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "salami__fleur": {
+    "rgb": [
+      236,
+      233,
+      225
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "salami__gras": {
+    "rgb": [
+      248,
+      242,
+      232
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "speck__coupe": {
+    "rgb": [
+      150,
+      64,
+      58
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "speck__croute": {
+    "rgb": [
+      88,
+      48,
+      38
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "speck__gras": {
+    "rgb": [
+      244,
+      236,
+      222
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tapenade_noire__bande": {
+    "rgb": [
+      70,
+      44,
+      70
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "tapenade_noire__bocal": {
+    "rgb": [
+      214,
+      232,
+      226
+    ],
+    "material": "glass",
+    "transparency": 0.7
+  },
+  "tapenade_noire__contenu": {
+    "rgb": [
+      46,
+      40,
+      38
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tapenade_noire__couvercle": {
+    "rgb": [
+      196,
+      160,
+      72
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "tapenade_noire__etiquette": {
+    "rgb": [
+      240,
+      232,
+      208
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "tapenade_verte__bande": {
+    "rgb": [
+      96,
+      132,
+      48
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  },
+  "tapenade_verte__bocal": {
+    "rgb": [
+      214,
+      232,
+      226
+    ],
+    "material": "glass",
+    "transparency": 0.7
+  },
+  "tapenade_verte__contenu": {
+    "rgb": [
+      110,
+      120,
+      52
+    ],
+    "material": "food",
+    "transparency": 0.0
+  },
+  "tapenade_verte__couvercle": {
+    "rgb": [
+      196,
+      160,
+      72
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "tapenade_verte__etiquette": {
+    "rgb": [
+      240,
+      232,
+      208
+    ],
+    "material": "fabric",
+    "transparency": 0.0
+  }
+}

@@ -1,0 +1,281 @@
+{
+  "Affuteur": {
+    "rgb": [
+      196,
+      200,
+      206
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Affuteur_Bouton": {
+    "rgb": [
+      34,
+      34,
+      36
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Anneau_Protection": {
+    "rgb": [
+      196,
+      200,
+      206
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Cache_Central": {
+    "rgb": [
+      226,
+      229,
+      233
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Cache_Molette": {
+    "rgb": [
+      34,
+      34,
+      36
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Chariot_Bras": {
+    "rgb": [
+      172,
+      177,
+      184
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Chariot_Butee": {
+    "rgb": [
+      196,
+      200,
+      206
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Chariot_Nervures": {
+    "rgb": [
+      172,
+      177,
+      184
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Chariot_Plateau": {
+    "rgb": [
+      196,
+      200,
+      206
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Chariot_Plexi": {
+    "rgb": [
+      215,
+      232,
+      240
+    ],
+    "material": "glass",
+    "transparency": 0.55
+  },
+  "Chariot_Poignee": {
+    "rgb": [
+      34,
+      34,
+      36
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Chariot_Pointes": {
+    "rgb": [
+      226,
+      229,
+      233
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Chariot_Poussoir": {
+    "rgb": [
+      196,
+      200,
+      206
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Chariot_Support": {
+    "rgb": [
+      172,
+      177,
+      184
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Chariot_Tige": {
+    "rgb": [
+      226,
+      229,
+      233
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Corps": {
+    "rgb": [
+      196,
+      200,
+      206
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Interrupteur": {
+    "rgb": [
+      34,
+      34,
+      36
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Interrupteur_Arret": {
+    "rgb": [
+      205,
+      45,
+      45
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Interrupteur_Marche": {
+    "rgb": [
+      60,
+      170,
+      80
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Lame": {
+    "rgb": [
+      226,
+      229,
+      233
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Molette_Cadran": {
+    "rgb": [
+      238,
+      238,
+      232
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Molette_Epaisseur": {
+    "rgb": [
+      34,
+      34,
+      36
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Molette_Graduations": {
+    "rgb": [
+      30,
+      30,
+      30
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Molette_Repere": {
+    "rgb": [
+      214,
+      40,
+      40
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Pieds": {
+    "rgb": [
+      28,
+      28,
+      28
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Plaque_Epaisseur": {
+    "rgb": [
+      226,
+      229,
+      233
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Plateau_Reception": {
+    "rgb": [
+      172,
+      177,
+      184
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Rail_Chariot": {
+    "rgb": [
+      226,
+      229,
+      233
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Socle": {
+    "rgb": [
+      196,
+      200,
+      206
+    ],
+    "material": "metal",
+    "transparency": 0
+  },
+  "Socle_Plinthe": {
+    "rgb": [
+      28,
+      28,
+      28
+    ],
+    "material": "plastic",
+    "transparency": 0
+  },
+  "Support_Plaque": {
+    "rgb": [
+      172,
+      177,
+      184
+    ],
+    "material": "metal",
+    "transparency": 0
+  }
+}

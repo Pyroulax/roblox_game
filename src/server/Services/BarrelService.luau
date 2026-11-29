@@ -13,8 +13,8 @@ local RateLimit = require(script.Parent.RateLimit)
 local OPEN_OFFSET = Vector3.new(-4.3, 0, 5.8)
 local MOVE_DURATION = 0.5 -- s
 local MOVE_STEPS = 12
-local PROMPT_DISTANCE = 8
-local SERVER_DISTANCE = 12 -- tolérance serveur
+local PROMPT_DISTANCE = 10 -- V1.1 première personne (V1 : 8)
+local SERVER_DISTANCE = 14 -- tolérance serveur (V1 : 12)
 
 local BarrelService = {}
 

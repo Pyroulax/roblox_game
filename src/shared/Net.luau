@@ -16,6 +16,7 @@ Net.Events = {
 	"DayReport", -- S->C : bilan de fin de journée
 	"MonthReport", -- S->C : bilan de fin de mois
 	"GameOver", -- S->C : faillite
+	"ActionPlayed", -- S->C : action validée (animations) — voir docs/specs/V1_1_ANIMATIONS.md
 }
 
 Net.Functions = {

@@ -1,5 +1,5 @@
 --!strict
--- Client de L'Epi Se Rit (V1) : construit l'interface et la relie au contrat réseau (src/shared/Net.luau).
+-- Client de L'Epi Se Rit (V1.1) : construit l'interface et la relie au contrat réseau (src/shared/Net.luau).
 -- Le client affiche l'état reçu du serveur et envoie des demandes ; il ne décide jamais d'un résultat.
 
 local ContextActionService = game:GetService("ContextActionService")
@@ -17,6 +17,7 @@ local OrderPanel = require(UI:WaitForChild("OrderPanel") :: ModuleScript)
 local MiniGames = require(UI:WaitForChild("MiniGames") :: ModuleScript)
 local Tablet = require(UI:WaitForChild("Tablet") :: ModuleScript)
 local Reports = require(UI:WaitForChild("Reports") :: ModuleScript)
+local Cursor = require(UI:WaitForChild("Cursor") :: ModuleScript)
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -39,7 +40,7 @@ local function request(name: string, ...: any): (boolean, string)
 	local remote = Net.Func(name)
 	local called, ok, message = pcall(remote.InvokeServer, remote, ...)
 	if not called then
-		toasts.show("Le serveur ne répond pas. Réessayez.", "error")
+		toasts.show("Le serveur ne répond pas. Réessaie.", "error")
 		return false, ""
 	end
 	local success = ok == true
@@ -73,6 +74,22 @@ local hud = Hud.new(hudGui, ctx, {
 	toggleTablet = tablet.toggle,
 	openDayReport = reports.openDay,
 })
+
+-- Première personne : toute fenêtre ouverte libère et affiche la souris ; sinon viseur au centre.
+local cursor = Cursor.new(playerGui)
+cursor.track(tabletGui:GetPropertyChangedSignal("Enabled"), tablet.isOpen)
+cursor.track(reportsGui:GetPropertyChangedSignal("Enabled"), function()
+	return reportsGui.Enabled
+end)
+local miniGameCard = miniGameGui:FindFirstChild("MiniGame") :: GuiObject?
+if miniGameCard then
+	local card: GuiObject = miniGameCard
+	cursor.track(card:GetPropertyChangedSignal("Visible"), function()
+		return card.Visible
+	end)
+else
+	warn("[Client] Carte des mini-jeux introuvable : la souris ne sera pas libérée pendant les mini-jeux.")
+end
 
 -- Le panneau de commande et les toasts se placent sous la colonne du HUD (dont la hauteur varie).
 local function placeUnderHud()
@@ -141,3 +158,18 @@ task.spawn(function()
 		toasts.show("Impossible de récupérer l'état de la boutique.", "error")
 	end
 end)
+
+-- Caméra première personne et animations (src/client/Animation, ModuleScript facultatif).
+do
+	local Animation = script:FindFirstChild("Animation")
+	if Animation then
+		local ok, err = pcall(function()
+			(require(Animation :: any) :: any).Start()
+		end)
+		if not ok then
+			warn("[Client] Échec du démarrage du module Animation : " .. tostring(err))
+		end
+	end
+	-- Le module a pu passer la caméra en LockFirstPerson : on réapplique souris et viseur.
+	cursor.refresh()
+end

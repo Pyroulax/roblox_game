@@ -451,7 +451,7 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 
 		if kind == "slice" then
 			title.Text = "Trancheuse" .. nameSuffix
-			instruction.Text = "Arrêtez le curseur dans la zone verte."
+			instruction.Text = "Arrête le curseur dans la zone verte."
 			primaryBtn.Text = "Arrêter" .. stopHint
 			local content, setter = buildSlice()
 			stageContent, setPosition = content, setter
@@ -460,14 +460,14 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			local unit = if type(payload.unit) == "string" then payload.unit else "kg"
 			maxWeight = cfg.ScaleMaxFactor * Theme.num(payload.targetQty, 0)
 			title.Text = "Balance" .. nameSuffix
-			instruction.Text = "Arrêtez l'aiguille sur " .. Format.Quantity(unit, Theme.num(payload.targetQty, 0)) .. "."
+			instruction.Text = "Arrête l'aiguille sur " .. Format.Quantity(unit, Theme.num(payload.targetQty, 0)) .. "."
 			primaryBtn.Text = "Arrêter" .. stopHint
 			local content, setter = buildWeigh(payload)
 			stageContent, setPosition = content, setter
 			speed = cfg.ScaleSpeed
 		else
 			title.Text = "Terminal de paiement"
-			instruction.Text = "Validez le paiement sur le terminal."
+			instruction.Text = "Valide le paiement sur le TPE."
 			primaryBtn.Text = "Valider le paiement" .. (if stopHint == " (Espace)" then " (Entrée)" else stopHint)
 			stageContent = buildPay(payload)
 		end

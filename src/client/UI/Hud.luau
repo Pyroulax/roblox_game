@@ -148,6 +148,16 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 	Theme.make("UISizeConstraint", { MinSize = Vector2.new(150, 0), MaxSize = Vector2.new(220, math.huge), Parent = actions })
 	Theme.vlist(actions, 8, Enum.HorizontalAlignment.Right)
 
+	-- Bouton de saut tactile Roblox : 70 px (haut à 90 px du bas) sur petit écran, 120 px (haut à 210 px du bas)
+	-- quand le plus petit côté dépasse 500 px (tablettes). On reste toujours au-dessus, en portrait comme en paysage.
+	local function placeActions()
+		local size = gui.AbsoluteSize
+		local bigTouch = UserInputService.TouchEnabled and math.min(size.X, size.Y) > 500
+		actions.Position = UDim2.new(1, -12, 1, if bigTouch then -224 else -140)
+	end
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeActions)
+	placeActions()
+
 	local openBtn = Theme.button("Ouvrir la boutique", "primary", { Name = "OpenShop", LayoutOrder = 1, Visible = false, Parent = actions })
 	local nextBtn = Theme.button("Journée suivante", "primary", { Name = "NextDay", LayoutOrder = 2, Visible = false, Parent = actions })
 	local reportBtn = Theme.button("Voir le bilan", "secondary", { Name = "DayReport", LayoutOrder = 3, Visible = false, Parent = actions })

@@ -21,7 +21,7 @@ type Customer = CustomerService.Customer
 local MG = GameConfig.MiniGames
 local REP = GameConfig.Reputation
 
-local STATION_PROMPT_DISTANCE = 8
+local STATION_PROMPT_DISTANCE = 10 -- V1.1 première personne : on vise l'objet, un peu plus de marge (V1 : 8)
 local TRIGGER_DISTANCE_MARGIN = 4 -- tolérance serveur au déclenchement d'un prompt (latence)
 local MIN_MINIGAME_SECONDS = 0.25 -- un résultat plus rapide est refusé (anti-triche simple)
 local ORDER_REFRESH_INTERVAL = 1 -- s : envoi périodique de OrderUpdated (patience)
@@ -105,14 +105,40 @@ local function boundsOf(inst: Instance?): (CFrame?, Vector3?)
 end
 
 -- Position relative au centre de la boîte englobante (décalages tirés des repères de la spec §4).
-local function relativeTo(path: { string }, offset: Vector3): () -> Vector3?
+local function findPath(path: { string }): Instance?
+	local inst: Instance? = boutique()
+	for _, name in path do
+		inst = inst and inst:FindFirstChild(name)
+	end
+	return inst
+end
+
+-- Repère optionnel fourni par le modèle (V1.1 : Attachment `Pose` de la Balance, `Fente` du TPE).
+local function attachmentPosition(inst: Instance?, attachmentName: string?): Vector3?
+	if not inst or not attachmentName then
+		return nil
+	end
+	local a = inst:FindFirstChild(attachmentName, true)
+	if a and a:IsA("Attachment") then
+		return a.WorldPosition
+	end
+	return nil
+end
+
+-- Position du poste : l'Attachment nommé s'il existe (+ attachOffset), sinon le centre de la
+-- boîte englobante du modèle (+ bboxOffset). Aucune dépendance aux noms des pièces internes.
+local function relativeTo(path: { string }, bboxOffset: Vector3, attachmentName: string?, attachOffset: Vector3?): () -> Vector3?
 	return function()
-		local inst: Instance? = boutique()
-		for _, name in path do
-			inst = inst and inst:FindFirstChild(name)
+		local inst = findPath(path)
+		local attachPos = attachmentPosition(inst, attachmentName)
+		if attachPos then
+			return attachPos + (attachOffset or Vector3.zero)
 		end
-		local cf = boundsOf(inst)
-		return cf and (cf.Position + offset) or nil
+		local ok, cf = pcall(boundsOf, inst) -- GetBoundingBox échoue sur un modèle sans pièce
+		if ok and cf then
+			return cf.Position + bboxOffset
+		end
+		return nil
 	end
 end
 
@@ -124,7 +150,7 @@ local function defineStations()
 	stations.Balance = {
 		-- bbox ≈ (28.1, 2.3, -20) -> ancre côté personnel ≈ (28.2, 3.6, -22.8)
 		name = "Balance", objectText = "Balance", actionText = "Peser", step = "weigh",
-		getPosition = relativeTo({ "Balance" }, Vector3.new(0.1, 1.3, -2.8)),
+		getPosition = relativeTo({ "Balance" }, Vector3.new(0.1, 1.3, -2.8), "Pose", Vector3.new(0, 0.3, 0)),
 	}
 	stations.Etalage_Droit = {
 		-- bbox ≈ (35.8, 2.5, -21.5) -> ancre côté personnel ≈ (36, 3.5, -23.5)
@@ -138,7 +164,7 @@ local function defineStations()
 	}
 	stations.TPE = {
 		name = "TPE", objectText = "TPE", actionText = "Encaisser", step = "pay",
-		getPosition = relativeTo({ "Tonneau_Entree", "TPE" }, Vector3.zero),
+		getPosition = relativeTo({ "Tonneau_Entree", "TPE" }, Vector3.zero, "Fente", Vector3.zero),
 	}
 end
 
@@ -252,6 +278,13 @@ local function sendOrder()
 		if owner then
 			ShopState.Event("OrderUpdated"):FireClient(owner, nil)
 		end
+	end
+end
+
+-- Charge utile ActionPlayed (docs/specs/V1_1_ANIMATIONS.md §3), au seul propriétaire.
+local function firePlayed(player: Player, payload: { [string]: any })
+	if player.Parent == Players and ShopState.IsOwner(player) then
+		ShopState.Event("ActionPlayed"):FireClient(player, payload)
 	end
 end
 
@@ -393,10 +426,15 @@ local function checkOrderComplete(order: Order)
 end
 
 -- Avance la ligne d'une étape ; à la dernière étape, consomme le stock (FIFO).
-local function advanceLine(order: Order, index: number)
+-- onResolved(line) est appelé dès que l'issue de l'étape est connue (stock consommé ou rupture),
+-- avant la fin éventuelle de la commande : ActionPlayed part donc avant OrderUpdated.
+local function advanceLine(order: Order, index: number, onResolved: ((Line) -> ())?)
 	local line = order.lines[index]
 	line.stepIndex += 1
 	if line.stepIndex <= #line.steps then
+		if onResolved then
+			onResolved(line)
+		end
 		return
 	end
 	local p = Products.Get(line.productId) :: Products.Product
@@ -410,6 +448,9 @@ local function advanceLine(order: Order, index: number)
 		line.failed = true
 		CustomerService.SetLineState(order.customer, index, "failed")
 		ShopState.Notify(order.player, "Rupture de stock : " .. p.name, "error")
+	end
+	if onResolved then
+		onResolved(line)
 	end
 	checkOrderComplete(order)
 end
@@ -481,7 +522,15 @@ local function onStationTriggered(player: Player, stationName: string)
 			else -- take : validé immédiatement
 				line.actualQty = line.qty
 				ShopState.Notify(player, Format.Quantity(p.unit, line.qty) .. " " .. p.name .. " : pris.", "success")
-				advanceLine(order, index)
+				advanceLine(order, index, function(l: Line)
+					firePlayed(player, {
+						action = "take",
+						productId = p.id,
+						qty = l.actualQty or l.qty,
+						success = not l.failed,
+						station = stationName,
+					})
+				end)
 				if currentOrder == order then
 					refreshPrompts()
 					sendOrder()
@@ -505,8 +554,18 @@ local function finishPayment(order: Order)
 	end
 	ShopState.Notify(order.player, text, "success")
 	local customer = order.customer
+	local happy = satisfaction >= 0.4
+	firePlayed(order.player, {
+		action = "pay",
+		success = true,
+		station = "TPE",
+		customer = customer.model.Name,
+		total = total,
+		happy = happy,
+	})
 	endOrder()
-	CustomerService.Leave(customer, satisfaction >= 0.4 and "happy" or "disappointed")
+	CustomerService.GiveBag(customer)
+	CustomerService.Leave(customer, if happy then "happy" else "disappointed")
 end
 
 local function isFiniteNumber(v: any): boolean
@@ -556,8 +615,16 @@ local function onMiniGameResult(player: Player, token: any, value: any)
 		return
 	end
 
+	local played: { [string]: any } = {}
 	if p.kind == "slice" then
 		line.sliceScore = math.clamp(value, 0, 1)
+		played = {
+			action = "slice",
+			productId = line.productId,
+			qty = line.qty, -- quantité demandée
+			accuracy = line.sliceScore,
+			station = p.station,
+		}
 		local pct = math.floor((line.sliceScore :: number) * 100 + 0.5)
 		ShopState.Notify(player, "Tranché : précision " .. pct .. " %", pct >= 70 and "success" or "info")
 	elseif p.kind == "weigh" then
@@ -568,11 +635,20 @@ local function onMiniGameResult(player: Player, token: any, value: any)
 		local prod = Products.Get(line.productId) :: Products.Product
 		ShopState.Notify(player, "Pesé : " .. Format.Quantity(prod.unit, weighed) .. " (demandé " .. Format.Quantity(prod.unit, target) .. ")",
 			(line.weighScore :: number) >= 1 and "success" or "info")
+		played = {
+			action = "weigh",
+			productId = line.productId,
+			qty = weighed, -- poids validé
+			station = p.station,
+		}
 	else
 		return
 	end
 
-	advanceLine(order, index)
+	advanceLine(order, index, function(l: Line)
+		played.success = not l.failed
+		firePlayed(player, played)
+	end)
 	if currentOrder == order then
 		refreshPrompts()
 		sendOrder()
@@ -634,6 +710,7 @@ local function onTakeOrder(player: Player, customer: Customer)
 	}
 	CustomerService.SetServed(customer, true)
 	ShopState.Notify(player, "Commande de " .. customer.name .. " prise.", "info")
+	firePlayed(player, { action = "orderTaken", success = true, customer = customer.model.Name })
 	refreshPrompts()
 	sendOrder()
 end

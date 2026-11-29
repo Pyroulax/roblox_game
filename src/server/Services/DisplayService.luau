@@ -1,5 +1,5 @@
 --!strict
--- Vitrines (spec §5) : un objet low-poly simple par produit en stock, avec étiquette prix.
+-- Vitrines (spec §5) : modèle importé Assets.Products.<id> (V1.1) ou repli low-poly V1, avec étiquette prix.
 -- Tout est créé dans Workspace.Runtime.Display ; la map n'est jamais modifiée.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -21,14 +21,20 @@ type Shelf = {
 	labelZ: number, -- position de l'étiquette
 	labelFace: Enum.NormalId, -- face lisible
 	slots: number,
+	depth: number, -- profondeur utilisable pour les modèles (studs, centrée sur z)
+	maxHeight: number, -- hauteur utilisable au-dessus de y (vitre / tablette supérieure)
 }
 local SHELVES: { [string]: Shelf } = {
-	Etalage_Gauche = { xMin = 15, xMax = 26.6, y = 2.85, z = -20.6, labelZ = -19.05, labelFace = Enum.NormalId.Back, slots = 5 },
-	Etalage_Droit = { xMin = 29.7, xMax = 42, y = 2.85, z = -20.6, labelZ = -19.05, labelFace = Enum.NormalId.Back, slots = 7 },
-	Etageres_Murales = { xMin = 16.6, xMax = 43.6, y = 4.6, z = -30.2, labelZ = -29.62, labelFace = Enum.NormalId.Back, slots = 2 },
+	Etalage_Gauche = { xMin = 15, xMax = 26.6, y = 2.85, z = -20.6, labelZ = -19.05, labelFace = Enum.NormalId.Back, slots = 5, depth = 1.8, maxHeight = 1.3 },
+	Etalage_Droit = { xMin = 29.7, xMax = 42, y = 2.85, z = -20.6, labelZ = -19.05, labelFace = Enum.NormalId.Back, slots = 7, depth = 1.8, maxHeight = 1.3 },
+	Etageres_Murales = { xMin = 16.6, xMax = 43.6, y = 4.6, z = -30.2, labelZ = -29.62, labelFace = Enum.NormalId.Back, slots = 2, depth = 0.9, maxHeight = 1.3 },
 }
 
 local REFRESH_DEBOUNCE = 0.1
+-- Modèles V1.1 (ReplicatedStorage.Assets.Products.<id>) : place occupée dans un emplacement.
+local SLOT_FILL = 0.85 -- fraction de la largeur d'un emplacement utilisée (marge entre produits)
+local MAX_SLOT_WIDTH = 3 -- studs : les grands emplacements (étagère murale) restent compacts
+local MIN_COPY_SCALE_RATIO = 0.6 -- en dessous (vs 1 exemplaire), on montre moins d'exemplaires
 
 local DisplayService = {}
 
@@ -119,6 +125,102 @@ local function buildShape(model: Model, p: Product, base: Vector3, count: number
 	end
 end
 
+-- Modèles importés (V1.1) -----------------------------------------------------------------
+
+local function productTemplate(id: string): Model?
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local folder = assets and assets:FindFirstChild("Products")
+	local m = folder and folder:FindFirstChild(id)
+	if m and m:IsA("Model") and m:FindFirstChildWhichIsA("BasePart", true) then
+		return m
+	end
+	return nil
+end
+
+-- Boîte englobante alignée sur les axes du monde (min, max) des pièces d'un modèle.
+local function worldAABB(model: Model): (Vector3, Vector3)
+	local minV = Vector3.one * math.huge
+	local maxV = -Vector3.one * math.huge
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			local cf, half = d.CFrame, d.Size / 2
+			for _, sx in { -1, 1 } do
+				for _, sy in { -1, 1 } do
+					for _, sz in { -1, 1 } do
+						local c = cf:PointToWorldSpace(Vector3.new(half.X * sx, half.Y * sy, half.Z * sz))
+						minV = minV:Min(c)
+						maxV = maxV:Max(c)
+					end
+				end
+			end
+		end
+	end
+	return minV, maxV
+end
+
+-- Facteur de réduction (≤ 1) pour qu'une boîte `size` tienne dans w × h × d.
+local function fitScale(size: Vector3, w: number, h: number, d: number): number
+	return math.min(1, w / math.max(size.X, 1e-3), h / math.max(size.Y, 1e-3), d / math.max(size.Z, 1e-3))
+end
+
+-- Clone ancré, non collisionnable, réduit et posé (centre du bas de sa boîte) en `bottom`.
+local function placeCopy(template: Model, scale: number, bottom: Vector3): Model
+	local copy = template:Clone()
+	for _, d in copy:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.CanTouch = false
+			d.CanQuery = false
+			d.CastShadow = false
+		elseif d:IsA("Script") or d:IsA("LocalScript") then
+			d:Destroy()
+		end
+	end
+	if scale < 0.999 then
+		copy:ScaleTo(copy:GetScale() * scale)
+	end
+	-- Recalage d'après la boîte réelle : ne dépend pas de l'exactitude du pivot du gabarit.
+	local minV, maxV = worldAABB(copy)
+	local currentBottom = Vector3.new((minV.X + maxV.X) / 2, minV.Y, (minV.Z + maxV.Z) / 2)
+	copy:PivotTo(copy:GetPivot() + (bottom - currentBottom))
+	return copy
+end
+
+-- Construit 1 à `count` exemplaires du modèle dans l'emplacement. Retourne false si impossible.
+local function buildFromTemplate(model: Model, template: Model, base: Vector3, shelf: Shelf, count: number): boolean
+	local minV, maxV = worldAABB(template)
+	local size = maxV - minV
+	if size.X ~= size.X or size.Magnitude <= 0 or size.Magnitude == math.huge then
+		return false
+	end
+	local slotWidth = math.min((shelf.xMax - shelf.xMin) / shelf.slots, MAX_SLOT_WIDTH) * SLOT_FILL
+	local single = fitScale(size, slotWidth, shelf.maxHeight, shelf.depth)
+
+	-- Disposition côte à côte (X) ou l'un derrière l'autre (Z), la plus grande échelle l'emporte ;
+	-- on retire des exemplaires plutôt que de les rendre minuscules.
+	local n, scale, alongX = 1, single, true
+	for tryCount = count, 1, -1 do
+		local sx = fitScale(size, slotWidth / tryCount, shelf.maxHeight, shelf.depth)
+		local sz = fitScale(size, slotWidth, shelf.maxHeight, shelf.depth / tryCount)
+		local best = math.max(sx, sz)
+		if tryCount == 1 or best >= single * MIN_COPY_SCALE_RATIO then
+			n, scale, alongX = tryCount, best, sx >= sz
+			break
+		end
+	end
+
+	local step = if alongX then slotWidth / n else shelf.depth / n
+	for i = 1, n do
+		local offset = (i - (n + 1) / 2) * step
+		local pos = base + (if alongX then Vector3.new(offset, 0, 0) else Vector3.new(0, 0, offset))
+		local copy = placeCopy(template, scale, pos)
+		copy.Name = "Exemplaire" .. i
+		copy.Parent = model
+	end
+	return true
+end
+
 local function buildLabel(model: Model, p: Product, base: Vector3, shelf: Shelf, price: number)
 	local size = Vector3.new(1.5, 0.55, 0.05)
 	local y = shelf.y + 0.3
@@ -190,7 +292,18 @@ local function refreshProduct(p: Product, folder: Folder)
 	end
 	local model = Instance.new("Model")
 	model.Name = p.id
-	buildShape(model, p, base, count)
+	local template = productTemplate(p.id)
+	local ok, built = false, false
+	if template then
+		ok, built = pcall(buildFromTemplate, model, template, base, shelf, count)
+		if not ok then
+			warn("[DisplayService] modèle " .. p.id .. " inutilisable, repli sur les Parts :", built)
+		end
+	end
+	if not (ok and built) then
+		model:ClearAllChildren()
+		buildShape(model, p, base, count) -- repli V1
+	end
 	buildLabel(model, p, base, shelf, price)
 	model.Parent = folder
 	items[p.id] = model

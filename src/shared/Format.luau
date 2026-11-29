@@ -37,6 +37,12 @@ function Format.Stock(unit: string, qty: number): string
 	return string.format("%d", math.floor(qty + 0.5))
 end
 
+-- Poids pour un écran de balance : 350 -> "0,350 kg".
+function Format.Weight(grams: number): string
+	local kg = math.max(0, grams) / 1000
+	return (string.format("%.3f", kg):gsub("%.", ",")) .. " kg"
+end
+
 -- Prix unitaire : "35,00 €/kg" ou "3,50 €/pièce".
 function Format.UnitPrice(unit: string, price: number): string
 	return Format.Money(price) .. (unit == "kg" and "/kg" or "/pièce")

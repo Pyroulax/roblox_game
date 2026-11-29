@@ -1,0 +1,110 @@
+{
+  "Boitier": {
+    "rgb": [
+      44,
+      46,
+      52
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Cadre_Ecran": {
+    "rgb": [
+      44,
+      46,
+      52
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Capot_Imprimante": {
+    "rgb": [
+      70,
+      73,
+      80
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Clavier_Plaque": {
+    "rgb": [
+      70,
+      73,
+      80
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Ecran": {
+    "rgb": [
+      24,
+      36,
+      56
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Fente_Carte": {
+    "rgb": [
+      12,
+      12,
+      14
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Rouleau_Ticket": {
+    "rgb": [
+      246,
+      244,
+      238
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Ticket": {
+    "rgb": [
+      250,
+      250,
+      248
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Touche_Annuler": {
+    "rgb": [
+      205,
+      50,
+      50
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Touche_Corriger": {
+    "rgb": [
+      235,
+      190,
+      40
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Touche_Valider": {
+    "rgb": [
+      60,
+      165,
+      80
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Touches": {
+    "rgb": [
+      222,
+      224,
+      228
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  }
+}

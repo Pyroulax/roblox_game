@@ -1,0 +1,92 @@
+{
+  "Bouton_Tare": {
+    "rgb": [
+      70,
+      170,
+      90
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Boutons": {
+    "rgb": [
+      232,
+      232,
+      228
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Colonne": {
+    "rgb": [
+      204,
+      207,
+      212
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Ecran": {
+    "rgb": [
+      26,
+      46,
+      42
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Panneau_Commandes": {
+    "rgb": [
+      58,
+      60,
+      66
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Pieds": {
+    "rgb": [
+      28,
+      28,
+      28
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Plateau": {
+    "rgb": [
+      214,
+      218,
+      222
+    ],
+    "material": "metal",
+    "transparency": 0.0
+  },
+  "Socle": {
+    "rgb": [
+      204,
+      207,
+      212
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Support_Plateau": {
+    "rgb": [
+      58,
+      60,
+      66
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  },
+  "Tete_Afficheur": {
+    "rgb": [
+      58,
+      60,
+      66
+    ],
+    "material": "plastic",
+    "transparency": 0.0
+  }
+}

@@ -4,6 +4,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
 local PhysicsService = game:GetService("PhysicsService")
+local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local GameConfig = require(Shared.Config.GameConfig)
@@ -33,6 +34,12 @@ local MAX_MOVE_RETRIES = 6
 local LEAVE_TIMEOUT = 25 -- s : destruction forcée d'un client qui n'arrive pas à sortir
 -- « Petite perte de réputation » quand un client repart faute de stock (non chiffrée dans GameConfig).
 local NO_STOCK_REPUTATION_LOSS = GameConfig.Reputation.NeutralGain
+-- V1.1 (docs/specs/V1_1_ANIMATIONS.md §3) : geste de départ et sac kraft.
+local GESTURE_TIME = 1.3 -- s : le client fait son geste avant de repartir
+local HEAD_SHAKE_ANGLE = 25 -- degrés
+local HEAD_SHAKE_STEP = 0.14 -- s par demi-mouvement
+local BAG_COLOR = Color3.fromRGB(190, 150, 104)
+local BAG_FALLBACK_SIZE = Vector3.new(0.9, 1.1, 0.55)
 
 local FIRST_NAMES = {
 	"Camille", "Louise", "Léa", "Chloé", "Manon", "Inès", "Jeanne", "Alice", "Lucie", "Juliette",
@@ -82,6 +89,7 @@ export type Customer = {
 	onArrive: (() -> ())?,
 	moveRetries: number,
 	conns: { RBXScriptConnection },
+	waveTrack: AnimationTrack?,
 }
 
 local CustomerService = {}
@@ -403,6 +411,160 @@ local MOOD_TEXT: { [string]: { text: string, color: Color3 } } = {
 	neutral = { text = "Je reviendrai demain.", color = COLOR_TEXT },
 }
 
+-- Gestes (V1.1) --------------------------------------------------------------------------
+-- Les rigs générés utilisent des AnimationConstraint (et non des Motor6D) pour les articulations :
+-- l'équivalent de C0 est alors l'Attachment0 de la contrainte. On gère les deux cas.
+
+local function jointOffsetTarget(c: Customer, partName: string, jointName: string): (Instance?, string?, CFrame?)
+	local part = c.model:FindFirstChild(partName)
+	local joint = part and part:FindFirstChild(jointName)
+	if joint and joint:IsA("Motor6D") then
+		return joint, "C0", joint.C0
+	elseif joint and joint:IsA("AnimationConstraint") then
+		local a0 = joint.Attachment0
+		if a0 then
+			return a0, "CFrame", a0.CFrame
+		end
+	end
+	return nil, nil, nil
+end
+
+-- Joue une suite de rotations (relatives à la pose de repos) sur une articulation, puis la remet.
+local function playJointSequence(c: Customer, partName: string, jointName: string, rotations: { CFrame }, step: number)
+	local target, prop, rest = jointOffsetTarget(c, partName, jointName)
+	if not target or not prop or not rest then
+		return
+	end
+	task.spawn(function()
+		local info = TweenInfo.new(step, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+		for _, rot in rotations do
+			if not target.Parent or not c.model.Parent then
+				return
+			end
+			TweenService:Create(target, info, { [prop] = rest * rot }):Play()
+			task.wait(step)
+		end
+		if target.Parent then
+			TweenService:Create(target, info, { [prop] = rest }):Play()
+		end
+	end)
+end
+
+local function shakeHead(c: Customer)
+	local a = math.rad(HEAD_SHAKE_ANGLE)
+	local seq = {}
+	for _, k in { 1, -1, 0.8, -0.8, 0.5, -0.5 } do
+		table.insert(seq, CFrame.Angles(0, a * k, 0))
+	end
+	playJointSequence(c, "Head", "Neck", seq, HEAD_SHAKE_STEP)
+end
+
+local function waveHand(c: Customer)
+	local track = c.waveTrack
+	if track then
+		local ok = pcall(function()
+			track.Looped = false
+			track.Priority = Enum.AnimationPriority.Action
+			track:Play(0.1)
+		end)
+		if ok then
+			return
+		end
+	end
+	-- Repli procédural : bras droit levé sur le côté, quelques balancements.
+	local up = CFrame.Angles(0, 0, math.rad(150))
+	local seq = { up }
+	for _, k in { 1, -1, 1, -1 } do
+		table.insert(seq, up * CFrame.Angles(0, 0, math.rad(18 * k)))
+	end
+	playJointSequence(c, "RightUpperArm", "RightShoulder", seq, 0.2)
+end
+
+-- Sac kraft (V1.1) -------------------------------------------------------------------------
+
+local function bagTemplate(): Instance?
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local props = assets and assets:FindFirstChild("Props")
+	local sac = props and props:FindFirstChild("SacKraft")
+	if sac and (sac:IsA("Model") or sac:IsA("BasePart")) then
+		return sac
+	end
+	return nil
+end
+
+local function makeFallbackBag(): Part
+	local p = Instance.new("Part")
+	p.Name = "SacKraft"
+	p.Size = BAG_FALLBACK_SIZE
+	p.Color = BAG_COLOR
+	local okMat, mat = pcall(function()
+		return (Enum.Material :: any).Cardboard
+	end)
+	p.Material = if okMat and mat then mat else Enum.Material.SmoothPlastic
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	return p
+end
+
+-- Remet un sac au client (soudé à la main droite). Sans effet si le client a disparu.
+function CustomerService.GiveBag(c: Customer)
+	local model = c.model
+	if not model.Parent or model:FindFirstChild("SacKraft") then
+		return
+	end
+	local hand = model:FindFirstChild("RightHand")
+	if not hand or not hand:IsA("BasePart") then
+		return
+	end
+	local grip = hand:FindFirstChild("RightGripAttachment")
+	local gripCf = if grip and grip:IsA("Attachment") then grip.WorldCFrame else hand.CFrame
+
+	local template = bagTemplate()
+	local bag: Instance = if template then template:Clone() else makeFallbackBag()
+	bag.Name = "SacKraft"
+	local parts: { BasePart } = {}
+	if bag:IsA("BasePart") then
+		table.insert(parts, bag)
+	end
+	for _, d in bag:GetDescendants() do
+		if d:IsA("BasePart") then
+			table.insert(parts, d)
+		end
+	end
+	if #parts == 0 then
+		bag:Destroy()
+		return
+	end
+	for _, p in parts do
+		p.Anchored = false
+		p.CanCollide = false
+		p.CanTouch = false
+		p.CanQuery = false
+		p.Massless = true
+		p.CollisionGroup = COLLISION_GROUP
+	end
+
+	-- Le haut du sac au niveau de la main, le sac pend sous la main.
+	local upright = CFrame.new(gripCf.Position) * CFrame.Angles(0, select(2, c.root.CFrame:ToOrientation()), 0)
+	local top: number
+	if bag:IsA("Model") then
+		bag:PivotTo(upright)
+		local cf, size = bag:GetBoundingBox()
+		top = cf.Position.Y + size.Y / 2
+		bag:PivotTo(upright - Vector3.new(0, top - gripCf.Position.Y, 0))
+	elseif bag:IsA("BasePart") then
+		bag.CFrame = upright - Vector3.new(0, bag.Size.Y / 2, 0)
+	end
+
+	for _, p in parts do
+		local weld = Instance.new("WeldConstraint")
+		weld.Part0 = hand
+		weld.Part1 = p
+		weld.Parent = p
+	end
+	bag.Parent = model
+end
+
 -- mood : "happy" | "angry" | "disappointed" | "neutral"
 function CustomerService.Leave(c: Customer, mood: string)
 	if c.state == "Leaving" then
@@ -422,10 +584,40 @@ function CustomerService.Leave(c: Customer, mood: string)
 	setBubbleMessage(c, m.text, m.color)
 	refreshQueueSlots()
 	updateWaitingCount()
+	ShopState.FireOwner("ActionPlayed", {
+		action = "customerLeft",
+		success = true,
+		customer = c.model.Name,
+		happy = mood ~= "angry" and mood ~= "disappointed",
+	})
 	CustomerService.CustomerLeft:Fire(c, mood)
-	walkTo(c, exitPosition, function()
-		destroyCustomer(c)
-	end)
+
+	local gestureTime = 0
+	if mood == "happy" then
+		waveHand(c)
+		gestureTime = GESTURE_TIME
+	elseif mood == "angry" or mood == "disappointed" then
+		shakeHead(c)
+		gestureTime = GESTURE_TIME
+	end
+	local function goOut()
+		if c.model.Parent then
+			walkTo(c, exitPosition, function()
+				destroyCustomer(c)
+			end)
+		end
+	end
+	if gestureTime > 0 then
+		-- Immobile pendant le geste (annule un éventuel déplacement vers une place de la file).
+		c.moveTarget = nil
+		c.onArrive = nil
+		if c.root.Parent then
+			c.humanoid:MoveTo(c.root.Position)
+		end
+		task.delay(gestureTime, goOut)
+	else
+		goOut()
+	end
 	task.delay(LEAVE_TIMEOUT, function()
 		if c.model.Parent then
 			destroyCustomer(c)
@@ -486,9 +678,9 @@ local function spawnInterval(): number
 	return base * (1 + (rng:NextNumber() * 2 - 1) * SPAWN_JITTER)
 end
 
-local function setupAnimations(model: Model, humanoid: Humanoid)
+local function setupAnimations(c: Customer, model: Model, humanoid: Humanoid): RBXScriptConnection?
 	-- Le LocalScript « Animate » ne s'exécute pas sur un PNJ : on joue marche/repos côté serveur
-	-- avec les animations par défaut fournies dans le modèle généré.
+	-- avec les animations par défaut fournies dans le modèle généré (dont « wave », vérifiée V1.1).
 	local animate = model:FindFirstChild("Animate")
 	local animator = humanoid:FindFirstChildOfClass("Animator")
 	if not animate or not animator then
@@ -498,9 +690,17 @@ local function setupAnimations(model: Model, humanoid: Humanoid)
 		local f = animate:FindFirstChild(folder)
 		return f and f:FindFirstChildOfClass("Animation") or nil
 	end
-	local walkAnim, idleAnim = find("walk"), find("idle")
+	local walkAnim, idleAnim, waveAnim = find("walk"), find("idle"), find("wave")
 	local walkTrack = walkAnim and animator:LoadAnimation(walkAnim) or nil
 	local idleTrack = idleAnim and animator:LoadAnimation(idleAnim) or nil
+	if waveAnim then
+		local okWave, track = pcall(function()
+			return animator:LoadAnimation(waveAnim)
+		end)
+		if okWave then
+			c.waveTrack = track
+		end
+	end
 	animate:Destroy()
 	if idleTrack then
 		idleTrack.Looped = true
@@ -609,6 +809,7 @@ local function spawnCustomer()
 		onArrive = nil,
 		moveRetries = 0,
 		conns = {},
+		waveTrack = nil,
 	}
 
 	local firstSlot = QUEUE_SLOTS[1]
@@ -639,7 +840,7 @@ local function spawnCustomer()
 	pcall(function()
 		root:SetNetworkOwner(nil) -- physique gérée par le serveur (déplacement fluide, non manipulable)
 	end)
-	local animConn = setupAnimations(model, humanoid)
+	local animConn = setupAnimations(c, model, humanoid)
 	if animConn then
 		table.insert(c.conns, animConn)
 	end
