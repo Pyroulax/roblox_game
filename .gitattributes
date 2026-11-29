@@ -1,0 +1,5 @@
+# Keep Roblox place/model files byte-for-byte (no line-ending conversion)
+*.rbxlx -text
+*.rbxmx -text
+*.rbxl binary
+*.rbxm binary
