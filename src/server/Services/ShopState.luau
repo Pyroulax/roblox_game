@@ -38,6 +38,11 @@ export type Data = {
 	supplierBill: number,
 	month: MonthStats,
 	totals: Totals,
+	-- V1.4 (schéma v2, DataService) : vitrine, cartons à ranger, ingrédients, employés
+	displayLots: { [string]: { Lot } },
+	toStoreLots: { [string]: { Lot } },
+	ingredientLots: { [string]: { Lot } },
+	employees: { [string]: { level: number, xp: number } },
 }
 export type Today = {
 	revenue: number,
@@ -70,6 +75,8 @@ ShopState.OwnerChanged = Signal.new() -- (owner?)
 ShopState.DataReplaced = Signal.new() -- () : chargement ou Restart
 
 ShopState.Runtime = nil :: Folder?
+-- V1.4 : fourni par EmployeeService (liste des employés pour le snapshot).
+ShopState.EmployeesSnapshot = nil :: (() -> { any })?
 
 local dirty = false
 local events: { [string]: RemoteEvent } = {}
@@ -78,19 +85,86 @@ local function newToday(): Today
 	return { revenue = 0, tips = 0, customersServed = 0, customersLost = 0, waste = 0 }
 end
 
+local function sortLots(lots: { Lot })
+	table.sort(lots, function(a: Lot, b: Lot)
+		return a.expiresDay < b.expiresDay
+	end)
+end
+
+local function lotsTotal(lots: { Lot }?): number
+	local total = 0
+	for _, lot in lots or {} do
+		total += lot.qty
+	end
+	if total < EPS then
+		return 0
+	end
+	return total
+end
+ShopState.LotsTotal = lotsTotal
+
+-- Capacité de vitrine d'un produit (V1.4 §2), en unités de stock (kg ou pièces).
+function ShopState.DisplayCapacity(p: Products.Product): number
+	return if p.unit == "kg" then GameConfig.Display.CapacityKg else GameConfig.Display.CapacityPieces
+end
+
+-- Transfère `qty` d'une liste de lots vers une autre en FIFO, en gardant l'échéance d'origine.
+-- Retourne la quantité réellement déplacée.
+local function moveLots(from: { Lot }, to: { Lot }, qty: number): number
+	sortLots(from)
+	local moved = 0
+	while qty - moved > EPS and #from > 0 do
+		local lot = from[1]
+		local take = math.floor(math.min(lot.qty, qty - moved) * 1e6 + 0.5) / 1e6
+		if lot.qty - take <= EPS then
+			table.remove(from, 1)
+		else
+			lot.qty = math.floor((lot.qty - take) * 1e6 + 0.5) / 1e6
+		end
+		table.insert(to, { qty = take, expiresDay = lot.expiresDay })
+		moved += take
+	end
+	sortLots(to)
+	return moved
+end
+ShopState.MoveLots = moveLots
+
 local function sanitizeData(data: Data)
 	-- garde-fous minimaux (le schéma est validé/migré par DataService)
 	data.stockLots = data.stockLots or {}
 	data.prices = data.prices or {}
 	data.pendingDeliveries = data.pendingDeliveries or {}
+	-- V1.4 : repli si DataService ne fournit pas encore le schéma v2 (même règle que la migration
+	-- v1 -> v2 prévue : vitrine remplie à StartFillFraction de sa capacité depuis la réserve, FIFO).
+	local fillDisplay = type(data.displayLots) ~= "table"
+	data.displayLots = if type(data.displayLots) == "table" then data.displayLots else {}
+	data.toStoreLots = if type(data.toStoreLots) == "table" then data.toStoreLots else {}
+	data.ingredientLots = if type(data.ingredientLots) == "table" then data.ingredientLots else {}
+	data.employees = if type(data.employees) == "table" then data.employees else {}
 	for _, p in Products.List do
 		data.stockLots[p.id] = data.stockLots[p.id] or {}
+		data.displayLots[p.id] = data.displayLots[p.id] or {}
 		if type(data.prices[p.id]) ~= "number" then
 			data.prices[p.id] = p.sellPrice
 		end
-		table.sort(data.stockLots[p.id], function(a: Lot, b: Lot)
-			return a.expiresDay < b.expiresDay
-		end)
+		sortLots(data.stockLots[p.id])
+		sortLots(data.displayLots[p.id])
+		if fillDisplay then
+			local target = ShopState.DisplayCapacity(p) * GameConfig.Display.StartFillFraction
+			if p.unit ~= "kg" then
+				target = math.floor(target)
+			end
+			moveLots(data.stockLots[p.id], data.displayLots[p.id], math.min(target, lotsTotal(data.stockLots[p.id])))
+		end
+	end
+	for _, ing in Products.Ingredients do
+		data.ingredientLots[ing.id] = data.ingredientLots[ing.id] or {}
+		sortLots(data.ingredientLots[ing.id])
+	end
+	for id, lots in data.toStoreLots do
+		if type(lots) ~= "table" then
+			data.toStoreLots[id] = nil
+		end
 	end
 end
 
@@ -105,7 +179,7 @@ function ShopState.Init()
 		runtime.Name = "Runtime"
 		runtime.Parent = workspace
 	end
-	for _, sub in { "Stations", "Customers", "Display" } do
+	for _, sub in { "Stations", "Customers", "Display", "Employees" } do
 		if not runtime:FindFirstChild(sub) then
 			local f = Instance.new("Folder")
 			f.Name = sub
@@ -303,6 +377,36 @@ function ShopState.StockTotal(productId: string): number
 	return total
 end
 
+-- V1.4 : quantité en vitrine, en cartons à ranger, et kits d'ingrédients en réserve.
+function ShopState.DisplayTotal(productId: string): number
+	local data = ShopState.data
+	return if data and data.displayLots then lotsTotal(data.displayLots[productId]) else 0
+end
+
+function ShopState.ToStoreTotal(id: string): number
+	local data = ShopState.data
+	return if data and data.toStoreLots then lotsTotal(data.toStoreLots[id]) else 0
+end
+
+function ShopState.IngredientTotal(id: string): number
+	local data = ShopState.data
+	return if data and data.ingredientLots then lotsTotal(data.ingredientLots[id]) else 0
+end
+
+-- Vrai s'il reste des cartons de livraison à ranger.
+function ShopState.HasToStore(): boolean
+	local data = ShopState.data
+	if not data or not data.toStoreLots then
+		return false
+	end
+	for _, lots in data.toStoreLots do
+		if lotsTotal(lots) > 0 then
+			return true
+		end
+	end
+	return false
+end
+
 -- Quantité qui périme ce soir (lots dont expiresDay <= jour courant).
 function ShopState.ExpiringTonight(productId: string): number
 	local data = ShopState.data
@@ -311,6 +415,11 @@ function ShopState.ExpiringTonight(productId: string): number
 	end
 	local total = 0
 	for _, lot in data.stockLots[productId] or {} do
+		if lot.expiresDay <= data.day then
+			total += lot.qty
+		end
+	end
+	for _, lot in (data.displayLots and data.displayLots[productId]) or {} do -- V1.4 : vitrine comprise
 		if lot.expiresDay <= data.day then
 			total += lot.qty
 		end
@@ -344,12 +453,25 @@ function ShopState.BuildSnapshot(): { [string]: any }?
 	if not data or not today then
 		return nil
 	end
+	local display, displayCapacity, toStore, ingredients = {}, {}, {}, {}
 	local stock, expiring, prices, pending = {}, {}, {}, {}
 	for _, p in Products.List do
 		stock[p.id] = round(ShopState.StockTotal(p.id), 3)
+		display[p.id] = round(ShopState.DisplayTotal(p.id), 3)
+		displayCapacity[p.id] = ShopState.DisplayCapacity(p)
 		expiring[p.id] = round(ShopState.ExpiringTonight(p.id), 3)
 		prices[p.id] = data.prices[p.id] or p.sellPrice
 		pending[p.id] = data.pendingDeliveries[p.id] or 0
+	end
+	for _, ing in Products.Ingredients do
+		ingredients[ing.id] = round(ShopState.IngredientTotal(ing.id), 3)
+		pending[ing.id] = data.pendingDeliveries[ing.id] or 0
+	end
+	for id, lots in data.toStoreLots do
+		local q = lotsTotal(lots)
+		if q > 0 then
+			toStore[id] = round(q, 3)
+		end
 	end
 	local salaries, rent = ShopState.MonthlyCosts()
 	local m = data.month
@@ -393,6 +515,12 @@ function ShopState.BuildSnapshot(): { [string]: any }?
 			customersLost = m.customersLost,
 			waste = round(m.waste, 2),
 		},
+		-- V1.4 : vitrine, cartons, ingrédients, employés
+		display = display,
+		displayCapacity = displayCapacity,
+		toStore = toStore,
+		ingredients = ingredients,
+		employees = if ShopState.EmployeesSnapshot then ShopState.EmployeesSnapshot() else {},
 		waitingCustomers = ShopState.waitingCustomers,
 		persistence = ShopState.persistence,
 	}

@@ -98,6 +98,53 @@ else
 	warn("[Client] Carte des mini-jeux introuvable : la souris ne sera pas libérée pendant les mini-jeux.")
 end
 
+-- Menu principal : affiché à l'arrivée, avant d'entrer dans la boutique. HUD et notifications masqués,
+-- personnage figé, caméra sur la façade ; « Jouer » (ou Entrée / A) rend la main.
+local MainMenu = require(UI:WaitForChild("MainMenu") :: ModuleScript)
+local savedMove: { walk: number, jump: number, height: number }? = nil
+local function setFrozen(on: boolean)
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		return
+	end
+	if on then
+		if not savedMove then
+			savedMove = { walk = hum.WalkSpeed, jump = hum.JumpPower, height = hum.JumpHeight }
+		end
+		hum.WalkSpeed, hum.JumpPower, hum.JumpHeight = 0, 0, 0
+	elseif savedMove then
+		local s = savedMove :: { walk: number, jump: number, height: number }
+		hum.WalkSpeed, hum.JumpPower, hum.JumpHeight = s.walk, s.jump, s.height
+		savedMove = nil
+	end
+end
+hudGui.Enabled = false
+toastsGui.Enabled = false
+local menu = MainMenu.new(playerGui, {
+	onPlay = function()
+		setFrozen(false)
+		hudGui.Enabled = true
+		toastsGui.Enabled = true
+	end,
+	onWalkBob = function(on: boolean)
+		local anim = script:FindFirstChild("Animation")
+		if anim then
+			pcall(function()
+				(require(anim :: any) :: any).SetWalkBob(on)
+			end)
+		end
+	end,
+})
+cursor.track(menu.changed, menu.isOpen)
+setFrozen(true)
+player.CharacterAdded:Connect(function()
+	if menu.isOpen() then
+		savedMove = nil
+		task.defer(setFrozen, true)
+	end
+end)
+
 -- Le panneau de commande et les toasts se placent sous la colonne du HUD (dont la hauteur varie).
 local function placeUnderHud()
 	local y = hud.topColumn.AbsoluteSize.Y + 16
@@ -109,7 +156,7 @@ placeUnderHud()
 
 -- Raccourci Tablette : T au clavier, Y à la manette.
 ContextActionService:BindAction("EpiToggleTablet", function(_: string, inputState: Enum.UserInputState, _: InputObject)
-	if inputState == Enum.UserInputState.Begin then
+	if inputState == Enum.UserInputState.Begin and not menu.isOpen() then
 		tablet.toggle()
 		return Enum.ContextActionResult.Sink
 	end
@@ -190,6 +237,7 @@ local function applyState(s: any)
 	state = s
 	stateVersion += 1
 	hud.update(s)
+	menu.setState(s)
 	tablet.onState(s)
 	reports.onState(s)
 end

@@ -555,12 +555,12 @@ local function markFailed(order: Order, index: number)
 	ShopState.Notify(order.player, "Rupture de stock : " .. line.name, "error")
 end
 
--- Consomme le stock de la ligne (FIFO). Retourne true si la ligne est terminée.
+-- Consomme la ligne dans la VITRINE (FIFO, V1.4 §2). Retourne true si la ligne est terminée.
 local function consumeLine(order: Order, index: number): boolean
 	local line = order.lines[index]
 	local p = Products.Get(line.productId) :: Products.Product
 	local qty = line.actualQty or line.qty
-	if StockService.Consume(p.id, Products.ToStockUnits(p, qty)) then
+	if StockService.ConsumeDisplay(p.id, Products.ToStockUnits(p, qty)) then
 		line.done = true
 		line.actualQty = qty
 		line.linePrice = ShopState.Round(Products.LinePrice(p, qty, StockService.Price(p.id)), 2)
@@ -602,7 +602,7 @@ local function startPick(player: Player, order: Order, stationName: string)
 		ShopState.Notify(player, "Rien à choisir ici. " .. hintFor(order), "info")
 		return
 	end
-	if ShopState.StockTotal(line.productId) <= 0 then
+	if ShopState.DisplayTotal(line.productId) <= 0 then
 		markFailed(order, index)
 		afterChange(order)
 		return
@@ -610,7 +610,7 @@ local function startPick(player: Player, order: Order, stationName: string)
 	local options: { string } = {}
 	local optionSet: { [string]: boolean } = {}
 	for _, p in Products.List do
-		if p.display == stationName and ShopState.StockTotal(p.id) > 0 then
+		if p.display == stationName and ShopState.DisplayTotal(p.id) > 0 then
 			table.insert(options, p.id)
 			optionSet[p.id] = true
 		end
@@ -829,7 +829,7 @@ local function onPickResult(player: Player, order: Order, p: Pending, value: any
 		return
 	end
 
-	if ShopState.StockTotal(line.productId) <= 0 then
+	if ShopState.DisplayTotal(line.productId) <= 0 then
 		markFailed(order, index)
 		firePlayed(player, { action = "pick", productId = value, success = false })
 		afterChange(order)

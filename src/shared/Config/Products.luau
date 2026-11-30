@@ -102,6 +102,29 @@ local Products = {}
 Products.List = list
 Products.ById = byId
 
+-- V1.4 : plats faits maison (cuisinés par les employés à partir d'ingrédients), jamais commandés au fournisseur.
+-- ingredient = kit acheté au fournisseur ; portions = portions produites par kit ;
+-- prepSeconds = préparation au plan de travail de la cuisine ; cookSeconds = cuisson au four (0 = frigo).
+Products.Recipes = {
+	lasagnes = { ingredient = "kit_lasagnes", portions = 6, prepSeconds = 15, cookSeconds = 45 },
+	tiramisu = { ingredient = "kit_tiramisu", portions = 6, prepSeconds = 20, cookSeconds = 0 },
+}
+
+-- Ingrédients (achetés au fournisseur, stockés en chambre froide, jamais vendus).
+Products.Ingredients = {
+	{ id = "kit_lasagnes", name = "Ingrédients lasagnes (6 portions)", buyPrice = 11, shelfLife = 5 },
+	{ id = "kit_tiramisu", name = "Ingrédients tiramisu (6 portions)", buyPrice = 8, shelfLife = 4 },
+}
+Products.IngredientsById = {}
+for _, ing in Products.Ingredients do
+	Products.IngredientsById[ing.id] = ing
+end
+
+-- Vrai si le produit est fait maison (pas de commande fournisseur possible).
+function Products.IsHomemade(id: string): boolean
+	return Products.Recipes[id] ~= nil
+end
+
 -- Nombre d'emplacements par vitrine (pour répartir les produits).
 Products.DisplaySlots = {
 	Etalage_Gauche = 8,

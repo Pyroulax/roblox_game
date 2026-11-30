@@ -1,5 +1,7 @@
 --!strict
--- Tablette : onglets « Stock & commandes » (panier fournisseur -> PlaceSupplierOrder),
+-- Tablette : onglets « Stock » (vitrine / réserve / à ranger, panier fournisseur produits + ingrédients
+-- -> PlaceSupplierOrder ; les plats faits maison ne se commandent pas), « Équipe » (V1.4 : employés,
+-- missions -> AssignMission / CancelMission),
 -- « Prix » (SetPrice) et « Comptes » (aujourd'hui, mois en cours, factures dues).
 -- La tablette n'affiche que l'état reçu du serveur et envoie des demandes ; le serveur valide.
 
@@ -86,12 +88,55 @@ local function monthNumber(s: Theme.Snapshot): number
 end
 
 local function cartQtyText(unit: string, qty: number): string
-	local unitText = if unit == "kg" then "kg" else (if qty > 1 then "pièces" else "pièce")
+	local unitText = if unit == "kg" then "kg"
+		elseif unit == "kit" then (if qty > 1 then "kits" else "kit")
+		else (if qty > 1 then "pièces" else "pièce")
 	return string.format('<b>%d</b>\n<font size="11">%s</font>', qty, unitText)
 end
 
 local function roundToStep(value: number, step: number): number
 	return math.floor(value / step + 0.5) * step
+end
+
+-- Prix d'achat fournisseur d'un produit ou d'un ingrédient (nil si inconnu ou fait maison).
+local function buyPriceOf(id: string): number?
+	local p = Products.Get(id)
+	if p then
+		return if Products.IsHomemade(id) then nil else p.buyPrice
+	end
+	local ing = Products.IngredientsById[id]
+	return if ing then ing.buyPrice else nil
+end
+
+-- Quantité courte : "1,2" / "1,2 kg" (kg), "6" / "6 pc" (pièces), "2" / "2 kits".
+local function shortQty(unit: string, qty: number, withUnit: boolean?): string
+	if unit == "kg" then
+		local v = math.floor(qty * 10 + 0.5) / 10
+		local s = (string.format(if v % 1 == 0 then "%d" else "%.1f", v):gsub("%.", ","))
+		return if withUnit then s .. " kg" else s
+	end
+	local n = math.floor(qty + 0.5)
+	if not withUnit then
+		return tostring(n)
+	end
+	if unit == "kit" then
+		return string.format("%d kit%s", n, if n > 1 then "s" else "")
+	end
+	return string.format("%d pc", n)
+end
+
+-- Capacité de vitrine : snapshot.displayCapacity, sinon GameConfig.Display.
+local function displayCapacityOf(s: Theme.Snapshot, id: string): number
+	local caps = s.displayCapacity
+	if type(caps) == "table" and type(caps[id]) == "number" then
+		return caps[id]
+	end
+	local p = Products.Get(id)
+	local D = (GameConfig :: any).Display
+	if type(D) ~= "table" then
+		return 0
+	end
+	return if p and p.unit == "kg" then Theme.num(D.CapacityKg, 0) else Theme.num(D.CapacityPieces, 0)
 end
 
 function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
@@ -274,7 +319,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 	local stockPage = makePage("stock")
 	local stockList = makeScroll(stockPage, 112)
 	local cart: { [string]: number } = {}
-	local stockRows: { [string]: { line1: TextLabel, line2: TextLabel, qty: TextLabel } } = {}
+	local stockRows: { [string]: { line1: TextLabel, line2: TextLabel, qty: TextLabel? } } = {}
 
 	local footer: Frame = Theme.make("Frame", {
 		Name = "Footer",
@@ -345,9 +390,9 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 	local function refreshCart()
 		local total, lines = 0, 0
 		for id, qty in cart do
-			local p = Products.Get(id)
-			if p and qty > 0 then
-				total += p.buyPrice * qty
+			local price = buyPriceOf(id)
+			if price and qty > 0 then
+				total += price * qty
 				lines += 1
 			end
 		end
@@ -362,9 +407,10 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		Theme.setEnabled(orderBtn, canOrder() and lines > 0)
 		Theme.setEnabled(clearBtn, lines > 0)
 		for id, row in stockRows do
-			local p = Products.Get(id)
-			if p then
-				row.qty.Text = cartQtyText(p.unit, cart[id] or 0)
+			local qtyLabel = row.qty
+			if qtyLabel then
+				local p = Products.Get(id)
+				qtyLabel.Text = cartQtyText(if p then p.unit else "kit", cart[id] or 0)
 			end
 		end
 	end
@@ -377,23 +423,70 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		local stock = tableOf(s.stock)
 		local expiring = tableOf(s.expiringSoon)
 		local pending = tableOf(s.pendingDeliveries)
+		local toStore = tableOf(s.toStore)
+		local ingredients = tableOf(s.ingredients)
+		local hasDisplay = type(s.display) == "table"
+		local ink, dim, warnHex = Theme.hex(C.OffWhite), Theme.hex(C.InoxDark), Theme.hex(C.Warning)
 		for id, row in stockRows do
 			local p = Products.Get(id)
+			local ing = Products.IngredientsById[id]
+			local unit = if p then p.unit else "kit"
+			local parts = {}
 			if p then
-				row.line1.Text = string.format("Stock : %s · Achat %s", Format.Stock(p.unit, Theme.num(stock[id], 0)) .. (if p.unit == "kg" then "" else " pc"), Format.UnitPrice(p.unit, p.buyPrice))
-				local parts = {}
-				local exp = Theme.num(expiring[id], 0)
-				if exp > 0 then
-					table.insert(parts, string.format('<font color="%s">Périme ce soir : %s</font>', Theme.hex(C.Warning), Format.Stock(p.unit, exp)))
+				-- Colonnes : Vitrine (x/capacité) · Réserve · À ranger
+				if hasDisplay then
+					local shown = Theme.num(s.display[id], 0)
+					local cap = displayCapacityOf(s, id)
+					table.insert(parts, string.format('Vitrine <font color="%s"><b>%s</b>/%s</font>', if shown <= 0 then warnHex else ink, shortQty(unit, shown), shortQty(unit, cap, true)))
 				end
-				local pend = Theme.num(pending[id], 0)
-				if pend > 0 then
-					table.insert(parts, string.format('<font color="%s">Livraison demain : %s</font>', Theme.hex(C.Anis), Format.Stock(p.unit, pend)))
-				end
-				row.line2.Text = if #parts > 0 then table.concat(parts, " · ") else string.format('<font color="%s">Conservation : %d j</font>', Theme.hex(C.InoxDark), p.shelfLife)
+				table.insert(parts, string.format('Réserve <font color="%s"><b>%s</b></font>', ink, shortQty(unit, Theme.num(stock[id], 0), true)))
+			elseif ing then
+				table.insert(parts, string.format('Réserve <font color="%s"><b>%s</b></font>', ink, shortQty(unit, Theme.num(ingredients[id], 0), true)))
 			end
+			local waiting = Theme.num(toStore[id], 0)
+			if waiting > 0 then
+				table.insert(parts, string.format('À ranger <font color="%s"><b>%s</b></font>', warnHex, shortQty(unit, waiting, true)))
+			end
+			row.line1.Text = table.concat(parts, "  ·  ")
+
+			local notes = {}
+			local exp = Theme.num(expiring[id], 0)
+			if exp > 0 then
+				table.insert(notes, string.format('<font color="%s">Périme ce soir : %s</font>', warnHex, shortQty(unit, exp, true)))
+			end
+			local pend = Theme.num(pending[id], 0)
+			if pend > 0 then
+				table.insert(notes, string.format('<font color="%s">Livraison demain : %s</font>', Theme.hex(C.Anis), shortQty(unit, pend, true)))
+			end
+			if #notes == 0 then
+				if p and Products.IsHomemade(id) then
+					table.insert(notes, string.format('<font color="%s">Fait maison : à cuisiner (onglet Équipe)</font>', dim))
+				elseif p then
+					table.insert(notes, string.format('<font color="%s">Achat %s · conservation %d j</font>', dim, Format.UnitPrice(p.unit, p.buyPrice), p.shelfLife))
+				elseif ing then
+					table.insert(notes, string.format('<font color="%s">Achat %s le kit · conservation %d j</font>', dim, Format.Money(ing.buyPrice), ing.shelfLife))
+				end
+			end
+			row.line2.Text = table.concat(notes, " · ")
 		end
 		refreshCart()
+	end
+
+	-- Stepper de panier (+/−) pour un produit ou un ingrédient.
+	local function addCartStepper(id: string, controls: Frame, line1: TextLabel, line2: TextLabel)
+		local minus, qtyLabel, plus = stepper(controls, 54)
+		stockRows[id] = { line1 = line1, line2 = line2, qty = qtyLabel }
+		Theme.onClick(minus, function()
+			cart[id] = math.max((cart[id] or 0) - 1, 0)
+			if cart[id] == 0 then
+				cart[id] = nil
+			end
+			refreshCart()
+		end)
+		Theme.onClick(plus, function()
+			cart[id] = math.min((cart[id] or 0) + 1, CART_MAX)
+			refreshCart()
+		end)
 	end
 
 	do
@@ -408,20 +501,31 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 			order += 1
 			local _, nameLabel, line1, line2, controls = productRow(stockList, order)
 			nameLabel.Text = p.name
-			local minus, qtyLabel, plus = stepper(controls, 54)
-			stockRows[p.id] = { line1 = line1, line2 = line2, qty = qtyLabel }
-			local id = p.id
-			Theme.onClick(minus, function()
-				cart[id] = math.max((cart[id] or 0) - 1, 0)
-				if cart[id] == 0 then
-					cart[id] = nil
-				end
-				refreshCart()
-			end)
-			Theme.onClick(plus, function()
-				cart[id] = math.min((cart[id] or 0) + 1, CART_MAX)
-				refreshCart()
-			end)
+			if Products.IsHomemade(p.id) then
+				-- Fait maison : pas de commande fournisseur (on commande les ingrédients plus bas).
+				Theme.label({
+					Text = "Fait maison",
+					FontFace = Theme.Font.Bold,
+					TextColor3 = C.Anis,
+					TextSize = 15,
+					TextXAlignment = Enum.TextXAlignment.Right,
+					Size = UDim2.fromOffset(146, 44),
+					Parent = controls,
+				})
+				stockRows[p.id] = { line1 = line1, line2 = line2 }
+			else
+				addCartStepper(p.id, controls, line1, line2)
+			end
+		end
+
+		-- Ingrédients (kits pour les plats faits maison) : stock en réserve, commande fournisseur.
+		order += 1
+		sectionHeader(stockList, "Ingrédients (cuisine)", order)
+		for _, ing in Products.Ingredients do
+			order += 1
+			local _, nameLabel, line1, line2, controls = productRow(stockList, order)
+			nameLabel.Text = ing.name
+			addCartStepper(ing.id, controls, line1, line2)
 		end
 	end
 
@@ -680,16 +784,547 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		vAfter.TextColor3 = if after < 0 then C.Danger else C.Anis
 	end
 
+	-- ============ Onglet Équipe (V1.4) ============
+	-- Cartes employés (snapshot.employees) + choix de mission -> AssignMission ; ✕ -> CancelMission.
+	local EmployeesCfg: any = (GameConfig :: any).Employees or {}
+	local queueMax = Theme.num(EmployeesCfg.QueueMax, 3)
+	local STATUS_TEXT: { [string]: { text: string, color: Color3 } } = {
+		idle = { text = "Libre", color = C.Inox },
+		walking = { text = "En route", color = C.Warning },
+		working = { text = "Au travail", color = C.Anis },
+	}
+	local recipeIds: { string } = {}
+	for id in Products.Recipes do
+		table.insert(recipeIds, id)
+	end
+	table.sort(recipeIds)
+
+	local teamPage = makePage("team")
+	local teamList = makeScroll(teamPage, 0)
+	local teamEmpty = Theme.label({
+		Name = "Empty",
+		Text = "Les informations de l'équipe ne sont pas encore disponibles.",
+		TextColor3 = C.Inox,
+		TextSize = 15,
+		TextWrapped = true,
+		Size = UDim2.new(1, 0, 0, 40),
+		LayoutOrder = 0,
+		Parent = teamList,
+	})
+
+	local function phaseAllowsMissions(): boolean
+		local phase = if state then state.phase else nil
+		return phase ~= nil and phase ~= "Bilan" and phase ~= "Faillite"
+	end
+
+	local function missionLabel(m: any): string
+		if type(m) ~= "table" then
+			return ""
+		end
+		if type(m.label) == "string" and m.label ~= "" then
+			return m.label
+		end
+		if m.type == "refill" then
+			local p = if type(m.productId) == "string" then Products.Get(m.productId) else nil
+			return "Remplir la vitrine : " .. (if p then p.name else "?")
+		elseif m.type == "store" then
+			return "Ranger la livraison"
+		elseif m.type == "cook" then
+			local p = if type(m.recipe) == "string" then Products.Get(m.recipe) else nil
+			return "Cuisiner : " .. (if p then p.name else tostring(m.recipe))
+		end
+		return tostring(m.type)
+	end
+
+	local function bar(parent: Instance, order: number, height: number): (Frame, Frame)
+		local back: Frame = Theme.make("Frame", {
+			BackgroundColor3 = C.CardHi,
+			Size = UDim2.new(1, 0, 0, height),
+			LayoutOrder = order,
+			Parent = parent,
+		})
+		Theme.round(back)
+		local fill: Frame = Theme.make("Frame", {
+			Name = "Fill",
+			BackgroundColor3 = C.Anis,
+			Size = UDim2.fromScale(0, 1),
+			Parent = back,
+		})
+		Theme.round(fill)
+		return back, fill
+	end
+
+	-- ---- Sélecteur de mission (recouvre l'onglet) ----
+	local chooser: Frame = Theme.make("Frame", {
+		Name = "MissionChooser",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = C.Black,
+		Active = true,
+		Visible = false,
+		ZIndex = 5,
+		Parent = teamPage,
+	})
+	local chooserTitle = Theme.label({
+		FontFace = Theme.Font.Heavy,
+		TextSize = 18,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Size = UDim2.new(1, -128, 0, 44),
+		ZIndex = 5,
+		Parent = chooser,
+	})
+	local chooserBack = Theme.button("Retour", "secondary", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromScale(1, 0),
+		Size = UDim2.fromOffset(120, 44),
+		ZIndex = 5,
+		Parent = chooser,
+	})
+	local chooserList: ScrollingFrame = makeScroll(chooser, 52)
+	chooserList.AnchorPoint = Vector2.new(0, 1)
+	chooserList.Position = UDim2.fromScale(0, 1)
+	chooserList.ZIndex = 5
+
+	local chooserKind: string? = nil
+	local chooserEmployee: string? = nil
+	type ChoiceRow = { kind: string, id: string, row: Frame, line: TextLabel, button: TextButton }
+	local choiceRows: { ChoiceRow } = {}
+
+	local function closeChooser()
+		chooser.Visible = false
+		chooserKind = nil
+		chooserEmployee = nil
+	end
+	Theme.onClick(chooserBack, closeChooser)
+
+	local refreshTeam: () -> ()
+
+	local function assign(mission: { [string]: any })
+		local empId = chooserEmployee
+		if not empId then
+			return
+		end
+		local ok = ctx.request("AssignMission", empId, mission)
+		if ok then
+			closeChooser()
+		end
+		refreshTeam()
+	end
+
+	do
+		local order = 0
+		local function choiceRow(kind: string, id: string, name: string, buttonText: string, mission: { [string]: any })
+			order += 1
+			local row, nameLabel, line1, _, controls = productRow(chooserList, order)
+			nameLabel.Text = name
+			local btn = Theme.button(buttonText, "primary", { Size = UDim2.fromOffset(140, 44), TextSize = 15, Parent = controls })
+			Theme.onClick(btn, function()
+				assign(mission)
+			end)
+			table.insert(choiceRows, { kind = kind, id = id, row = row, line = line1, button = btn })
+		end
+		for _, p in orderedProducts() do
+			choiceRow("refill", p.id, p.name, "Remplir", { type = "refill", productId = p.id })
+		end
+		for _, rid in recipeIds do
+			local p = Products.Get(rid)
+			local recipe = Products.Recipes[rid]
+			local name = string.format("%s (%d portions)", if p then p.name else rid, Theme.num(recipe.portions, 0))
+			choiceRow("cook", rid, name, "Cuisiner", { type = "cook", recipe = rid })
+		end
+	end
+
+	local function refreshChooser()
+		local s = state
+		if not chooser.Visible or not s then
+			return
+		end
+		local stock = tableOf(s.stock)
+		local ingredients = tableOf(s.ingredients)
+		local hasDisplay = type(s.display) == "table"
+		local allowed = phaseAllowsMissions()
+		for _, c in choiceRows do
+			c.row.Visible = c.kind == chooserKind
+			if c.row.Visible then
+				if c.kind == "refill" then
+					local p = Products.Get(c.id)
+					local unit = if p then p.unit else "piece"
+					local reserve = Theme.num(stock[c.id], 0)
+					local shown = if hasDisplay then Theme.num(s.display[c.id], 0) else 0
+					local cap = displayCapacityOf(s, c.id)
+					c.line.Text = string.format(
+						"Vitrine <b>%s</b>/%s  ·  Réserve <b>%s</b>",
+						shortQty(unit, shown),
+						shortQty(unit, cap, true),
+						shortQty(unit, reserve, true)
+					)
+					local full = hasDisplay and cap > 0 and shown >= cap - 1e-6
+					Theme.setEnabled(c.button, allowed and reserve > 0 and not full)
+					c.button.Text = if reserve <= 0 then "Réserve vide" elseif full then "Vitrine pleine" else "Remplir"
+				else
+					local recipe = Products.Recipes[c.id]
+					local kits = Theme.num(ingredients[recipe.ingredient], 0)
+					local cookTime = Theme.num(recipe.prepSeconds, 0) + Theme.num(recipe.cookSeconds, 0)
+					c.line.Text = string.format(
+						"Kits en réserve : <b>%d</b>  ·  %s",
+						math.floor(kits + 0.5),
+						if Theme.num(recipe.cookSeconds, 0) > 0 then string.format("préparation + four ≈ %d s", cookTime) else string.format("préparation ≈ %d s", cookTime)
+					)
+					Theme.setEnabled(c.button, allowed and kits >= 1)
+					c.button.Text = if kits >= 1 then "Cuisiner" else "Pas de kit"
+				end
+			end
+		end
+	end
+
+	local function openChooser(kind: string, empId: string, empName: string)
+		chooserKind = kind
+		chooserEmployee = empId
+		chooserTitle.Text = (if kind == "refill" then "Remplir la vitrine" else "Cuisiner") .. " — " .. empName
+		chooser.Visible = true
+		chooserList.CanvasPosition = Vector2.zero
+		refreshChooser()
+		local first: TextButton? = nil
+		for _, c in choiceRows do
+			if c.kind == kind and not c.button:GetAttribute("Disabled") then
+				first = c.button
+				break
+			end
+		end
+		Theme.focus(first or chooserBack)
+	end
+
+	-- ---- Cartes employés ----
+	type Card = {
+		frame: Frame,
+		name: TextLabel,
+		status: TextLabel,
+		xpFill: Frame,
+		xpText: TextLabel,
+		mission: TextLabel,
+		progressRow: Frame,
+		progressFill: Frame,
+		progressText: TextLabel,
+		queueHost: Frame,
+		queueSig: string,
+		refillBtn: TextButton,
+		storeBtn: TextButton,
+		cookBtn: TextButton,
+		data: any,
+	}
+	local cards: { [string]: Card } = {}
+
+	local function cancelMission(empId: string, index: number)
+		ctx.request("CancelMission", empId, index)
+		refreshTeam()
+	end
+
+	local function makeCard(empId: string, order: number): Card
+		local frame: Frame = Theme.make("Frame", {
+			Name = "Employee_" .. empId,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = C.Card,
+			LayoutOrder = order,
+			Parent = teamList,
+		})
+		Theme.corner(frame, 10)
+		Theme.padding(frame, 8, 10)
+		Theme.vlist(frame, 6)
+
+		local head: Frame = Theme.make("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, LayoutOrder = 1, Parent = frame })
+		local name = Theme.label({
+			FontFace = Theme.Font.Heavy,
+			TextSize = 18,
+			RichText = true,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Size = UDim2.new(1, -110, 1, 0),
+			Parent = head,
+		})
+		local status = Theme.label({
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.fromScale(1, 0),
+			Size = UDim2.fromOffset(104, 26),
+			BackgroundTransparency = 0,
+			BackgroundColor3 = C.Inox,
+			TextColor3 = C.Black,
+			FontFace = Theme.Font.Bold,
+			TextSize = 14,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			Parent = head,
+		})
+		Theme.corner(status, 13)
+
+		local _, xpFill = bar(frame, 2, 6)
+		local xpText = Theme.label({ TextColor3 = C.Inox, TextSize = 13, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 3, Parent = frame })
+
+		local mission = Theme.label({
+			TextSize = 15,
+			RichText = true,
+			TextWrapped = true,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = 4,
+			Parent = frame,
+		})
+
+		-- Progression de la mission en cours + ✕ (interrompre = CancelMission(id, 0))
+		local progressRow: Frame = Theme.make("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, LayoutOrder = 5, Visible = false, Parent = frame })
+		local progressBack: Frame = Theme.make("Frame", {
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.fromScale(0, 0.5),
+			Size = UDim2.new(1, -104, 0, 10),
+			BackgroundColor3 = C.CardHi,
+			Parent = progressRow,
+		})
+		Theme.round(progressBack)
+		local progressFill: Frame = Theme.make("Frame", { BackgroundColor3 = C.Anis, Size = UDim2.fromScale(0, 1), Parent = progressBack })
+		Theme.round(progressFill)
+		local progressText = Theme.label({
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -50, 0.5, 0),
+			Size = UDim2.fromOffset(48, 20),
+			FontFace = Theme.Font.Bold,
+			TextSize = 14,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			Parent = progressRow,
+		})
+		local stopBtn = Theme.button("✕", "danger", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.fromScale(1, 0.5),
+			Size = UDim2.fromOffset(44, 44),
+			Parent = progressRow,
+		})
+		Theme.onClick(stopBtn, function()
+			cancelMission(empId, 0)
+		end)
+
+		local queueHost: Frame = Theme.make("Frame", {
+			Name = "Queue",
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			LayoutOrder = 6,
+			Parent = frame,
+		})
+		Theme.vlist(queueHost, 4)
+
+		local actions: Frame = Theme.make("Frame", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			LayoutOrder = 7,
+			Parent = frame,
+		})
+		local layout = Theme.hlist(actions, 6)
+		layout.Wraps = true
+		local function actionBtn(text: string, i: number): TextButton
+			local b = Theme.button(text, "secondary", { Size = UDim2.new(1 / 3, -4, 0, 48), TextSize = 15, LayoutOrder = i, Parent = actions })
+			Theme.make("UISizeConstraint", { MinSize = Vector2.new(120, 44), Parent = b })
+			return b
+		end
+		local refillBtn = actionBtn("Remplir la vitrine", 1)
+		local storeBtn = actionBtn("Ranger la livraison", 2)
+		local cookBtn = actionBtn("Cuisiner", 3)
+
+		local card: Card
+		card = {
+			frame = frame,
+			name = name,
+			status = status,
+			xpFill = xpFill,
+			xpText = xpText,
+			mission = mission,
+			progressRow = progressRow,
+			progressFill = progressFill,
+			progressText = progressText,
+			queueHost = queueHost,
+			queueSig = "",
+			refillBtn = refillBtn,
+			storeBtn = storeBtn,
+			cookBtn = cookBtn,
+			data = nil,
+		}
+		local function nameOf(): string
+			return if card.data and type(card.data.name) == "string" then card.data.name else empId
+		end
+		Theme.onClick(refillBtn, function()
+			openChooser("refill", empId, nameOf())
+		end)
+		Theme.onClick(storeBtn, function()
+			chooserEmployee = empId
+			assign({ type = "store" })
+			chooserEmployee = nil
+		end)
+		Theme.onClick(cookBtn, function()
+			openChooser("cook", empId, nameOf())
+		end)
+		return card
+	end
+
+	local function rebuildQueue(card: Card, empId: string, queue: { any })
+		for _, child in card.queueHost:GetChildren() do
+			if child:IsA("GuiObject") then
+				child:Destroy()
+			end
+		end
+		if #queue == 0 then
+			return
+		end
+		Theme.label({
+			Text = string.format("En attente (%d/%d)", #queue, queueMax),
+			TextColor3 = C.Inox,
+			TextSize = 13,
+			Size = UDim2.new(1, 0, 0, 16),
+			LayoutOrder = 0,
+			Parent = card.queueHost,
+		})
+		for i, m in queue do
+			local row: Frame = Theme.make("Frame", {
+				Size = UDim2.new(1, 0, 0, 44),
+				BackgroundColor3 = C.CardHi,
+				LayoutOrder = i,
+				Parent = card.queueHost,
+			})
+			Theme.corner(row, 8)
+			Theme.label({
+				Text = string.format("%d. %s", i, missionLabel(m)),
+				TextSize = 15,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				Position = UDim2.fromOffset(10, 0),
+				Size = UDim2.new(1, -64, 1, 0),
+				Parent = row,
+			})
+			local x = Theme.button("✕", "secondary", {
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.fromScale(1, 0.5),
+				Size = UDim2.fromOffset(44, 44),
+				Parent = row,
+			})
+			local index = i
+			Theme.onClick(x, function()
+				cancelMission(empId, index)
+			end)
+		end
+	end
+
+	refreshTeam = function()
+		local s = state
+		local list = if s and type(s.employees) == "table" then s.employees else nil
+		teamEmpty.Visible = list == nil or #list == 0
+		if not s or not list then
+			for _, card in cards do
+				card.frame.Visible = false
+			end
+			return
+		end
+		local toStore = tableOf(s.toStore)
+		local anyToStore = false
+		for _, q in toStore do
+			if type(q) == "number" and q > 0 then
+				anyToStore = true
+				break
+			end
+		end
+		local ingredients = tableOf(s.ingredients)
+		local anyKit = false
+		for _, rid in recipeIds do
+			if Theme.num(ingredients[Products.Recipes[rid].ingredient], 0) >= 1 then
+				anyKit = true
+			end
+		end
+		local allowed = phaseAllowsMissions()
+		local seen: { [string]: boolean } = {}
+		for i, e in list do
+			if type(e) == "table" and type(e.id) == "string" then
+				local empId: string = e.id
+				seen[empId] = true
+				local card = cards[empId]
+				if not card then
+					card = makeCard(empId, i)
+					cards[empId] = card
+				end
+				card.data = e
+				card.frame.Visible = true
+				card.frame.LayoutOrder = i
+
+				local level = Theme.num(e.level, 1)
+				local maxLevel = Theme.num(EmployeesCfg.MaxLevel, 0)
+				card.name.Text = string.format(
+					'%s  <font size="14" color="%s">Niveau %d</font>',
+					if type(e.name) == "string" then e.name else empId,
+					Theme.hex(C.Anis),
+					level
+				)
+				local st = STATUS_TEXT[tostring(e.status)] or STATUS_TEXT.idle
+				card.status.Text = st.text
+				card.status.BackgroundColor3 = st.color
+
+				local xp, xpNext = Theme.num(e.xp, 0), Theme.num(e.xpNext, 0)
+				local atMax = maxLevel > 0 and level >= maxLevel
+				card.xpFill.Size = UDim2.fromScale(if atMax then 1 elseif xpNext > 0 then math.clamp(xp / xpNext, 0, 1) else 0, 1)
+				card.xpText.Text = if atMax
+					then "Niveau maximum"
+					else string.format("XP %d / %d  ·  vitesse ×%s", math.floor(xp), math.floor(xpNext), (string.format("%.2f", Theme.num(e.speed, 1)):gsub("%.", ",")))
+
+				local m = e.mission
+				local hasMission = type(m) == "table"
+				if hasMission then
+					card.mission.Text = string.format('<font color="%s">Mission :</font> <b>%s</b>', Theme.hex(C.Inox), missionLabel(m))
+					local prog = math.clamp(Theme.num(e.progress, 0), 0, 1)
+					card.progressFill.Size = UDim2.fromScale(prog, 1)
+					card.progressText.Text = string.format("%d %%", math.floor(prog * 100 + 0.5))
+				else
+					card.mission.Text = string.format('<font color="%s">Aucune mission en cours.</font>', Theme.hex(C.Inox))
+				end
+				card.progressRow.Visible = hasMission
+
+				local queue = if type(e.queue) == "table" then e.queue else {}
+				local sigParts = {}
+				for _, q in queue do
+					table.insert(sigParts, missionLabel(q))
+				end
+				local sig = table.concat(sigParts, "|")
+				if sig ~= card.queueSig then
+					card.queueSig = sig
+					rebuildQueue(card, empId, queue)
+				end
+
+				local full = hasMission and #queue >= queueMax
+				local canGive = allowed and not full
+				Theme.setEnabled(card.refillBtn, canGive)
+				Theme.setEnabled(card.storeBtn, canGive and anyToStore)
+				Theme.setEnabled(card.cookBtn, canGive and anyKit)
+			end
+		end
+		for empId, card in cards do
+			if not seen[empId] then
+				card.frame.Visible = false
+			end
+		end
+		-- Le sélecteur se ferme si l'employé choisi a disparu ou si sa file est pleine.
+		if chooser.Visible then
+			local empCard = if chooserEmployee then cards[chooserEmployee] else nil
+			if not empCard or not empCard.frame.Visible or empCard.refillBtn:GetAttribute("Disabled") then
+				closeChooser()
+			else
+				refreshChooser()
+			end
+		end
+	end
+
 	-- ============ Onglets ============
 	local TABS = {
-		{ id = "stock", text = "Stock & commandes" },
-		{ id = "prices", text = "Prix" },
-		{ id = "accounts", text = "Comptes" },
+		{ id = "stock", text = "Stock", size = 0.24 },
+		{ id = "team", text = "Équipe", size = 0.26 },
+		{ id = "prices", text = "Prix", size = 0.22 },
+		{ id = "accounts", text = "Comptes", size = 0.28 },
 	}
 
 	local function refreshCurrent()
 		if currentTab == "stock" then
 			refreshStock()
+		elseif currentTab == "team" then
+			refreshTeam()
 		elseif currentTab == "prices" then
 			refreshPrices()
 		else
@@ -698,6 +1333,9 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 	end
 
 	local function selectTab(id: string)
+		if id ~= currentTab then
+			closeChooser()
+		end
 		currentTab = id
 		for tabId, btn in tabButtons do
 			local active = tabId == id
@@ -711,7 +1349,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 	for i, tab in TABS do
 		local btn = Theme.button(tab.text, "secondary", {
 			Name = tab.id,
-			Size = UDim2.new(if i == 1 then 0.44 else 0.28, -4, 1, 0),
+			Size = UDim2.new(tab.size, -5, 1, 0),
 			TextSize = 15,
 			LayoutOrder = i,
 			Parent = tabsRow,

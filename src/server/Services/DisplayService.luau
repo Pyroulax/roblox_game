@@ -80,9 +80,10 @@ local function slotCenter(p: Product): (Vector3?, Shelf?)
 end
 
 -- Nombre de pièces visibles selon le stock (1 à 3).
-local function visualCount(p: Product, stock: number): number
-	local per = p.unit == "kg" and 1 or 4
-	return math.clamp(math.ceil(stock / per), 1, 3)
+-- Nombre d'exemplaires visibles (1 à 3) selon le remplissage de la VITRINE (V1.4 §2).
+local function visualCount(p: Product, shown: number): number
+	local capacity = math.max(ShopState.DisplayCapacity(p), 1e-3)
+	return math.clamp(math.ceil(shown / capacity * 3 - 1e-6), 1, 3)
 end
 
 local VERTICAL = CFrame.Angles(0, 0, math.rad(90)) -- axe des cylindres vertical
@@ -284,7 +285,7 @@ local function setPriceText(model: Model, p: Product, price: number)
 end
 
 local function refreshProduct(p: Product, folder: Folder)
-	local stock = ShopState.data and ShopState.StockTotal(p.id) or 0
+	local stock = ShopState.data and ShopState.DisplayTotal(p.id) or 0 -- V1.4 : quantité en vitrine
 	local existing = items[p.id]
 	if stock <= 0 then
 		if existing then
@@ -327,11 +328,61 @@ local function refreshProduct(p: Product, folder: Folder)
 	lastCount[p.id] = count
 end
 
+-- Cartons de livraison à ranger (V1.4 §3) : pile de Parts kraft devant la chambre froide.
+local CARTONS_BASE = Vector3.new(30, 0.3, -33) -- sol devant la porte de la chambre froide
+local CARTON_SIZE = Vector3.new(1.4, 1, 1.1)
+local CARTONS_MAX = 8
+local CARTON_COLOR = Color3.fromRGB(176, 136, 92)
+local cartons: Model? = nil
+local cartonCount = -1
+
+local function refreshCartons(folder: Folder)
+	local data = ShopState.data
+	local n = 0
+	if data and data.toStoreLots then
+		for _, lots in data.toStoreLots do
+			if ShopState.LotsTotal(lots) > 0 then
+				n += 1
+			end
+		end
+	end
+	n = math.min(n, CARTONS_MAX)
+	if n == cartonCount and (n == 0 or (cartons and cartons.Parent)) then
+		return
+	end
+	cartonCount = n
+	if cartons then
+		cartons:Destroy()
+		cartons = nil
+	end
+	if n == 0 then
+		return
+	end
+	local model = Instance.new("Model")
+	model.Name = "Cartons"
+	local okMat, cardboard = pcall(function()
+		return (Enum.Material :: any).Cardboard
+	end)
+	for i = 1, n do
+		-- 2 colonnes de 4 au plus, légère rotation pour un aspect empilé
+		local col = (i - 1) % 2
+		local row = math.floor((i - 1) / 2)
+		local pos = CARTONS_BASE + Vector3.new(col * (CARTON_SIZE.X + 0.1) - 0.75, CARTON_SIZE.Y * (row + 0.5), 0)
+		local c = part(model, "Carton", Enum.PartType.Block, CARTON_SIZE,
+			CFrame.new(pos) * CFrame.Angles(0, math.rad(((i * 37) % 11) - 5), 0), CARTON_COLOR,
+			if okMat and cardboard then cardboard else Enum.Material.SmoothPlastic)
+		c.CastShadow = true
+	end
+	model.Parent = folder
+	cartons = model
+end
+
 function DisplayService.Refresh()
 	local folder = ShopState.RuntimeFolder("Display")
 	for _, p in Products.List do
 		refreshProduct(p, folder)
 	end
+	refreshCartons(folder)
 end
 
 local function queueRefresh()

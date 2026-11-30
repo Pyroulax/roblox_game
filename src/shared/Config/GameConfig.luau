@@ -27,8 +27,8 @@ local GameConfig = {
 	Economy = {
 		StartMoney = 2000,
 		StartReputation = 50, -- 0..100
-		Salaries = { 1100, 1100 }, -- 2 employés, par mois de jeu (2 semaines)
-		Rent = 1200, -- loyer du stand, par mois de jeu
+		Salaries = { 180, 180 }, -- 2 employés, par mois de jeu (2 semaines)
+		Rent = 250, -- loyer du stand, par mois de jeu
 		MinPrice = 0.5,
 		MaxPriceFactor = 3, -- prix de vente max = sellPrice par défaut × facteur
 		PriceStep = 0.5,
@@ -58,6 +58,34 @@ local GameConfig = {
 
 	Service = {
 		WrongPickPenalty = 0.2, -- satisfaction de la ligne retirée à chaque mauvais article pris
+	},
+
+	-- V1.4 : vitrine (stock exposé) séparée de la réserve. Les clients n'achètent que ce qui est en vitrine.
+	Display = {
+		CapacityKg = 3, -- quantité max exposée pour un produit au poids (kg)
+		CapacityPieces = 8, -- quantité max exposée pour un produit à l'unité
+		StartFillFraction = 0.6, -- remplissage de la vitrine en début de partie (fraction de la capacité)
+	},
+
+	-- V1.4 : employés à missions (ils ne servent jamais les clients).
+	Employees = {
+		Roster = {
+			{ id = "marco", name = "Marco", shirt = Color3.fromRGB(165, 196, 58) },
+			{ id = "giulia", name = "Giulia", shirt = Color3.fromRGB(196, 90, 70) },
+		},
+		WalkSpeed = 9,
+		BaseSpeed = 1.0, -- multiplicateur de vitesse au niveau 1
+		SpeedPerLevel = 0.12, -- +12 % de vitesse par niveau
+		MaxLevel = 5,
+		XpPerMission = 10,
+		XpPerLevel = 40, -- XP nécessaire pour passer chaque niveau
+		QueueMax = 3, -- missions en attente max par employé
+		Missions = {
+			-- durées de base en secondes réelles (divisées par la vitesse de l'employé)
+			refill = 8, -- remplir la vitrine d'un produit depuis la réserve
+			store = 14, -- ranger la livraison du matin en chambre froide
+			cook = 0, -- la durée vient de la recette (prep + cuisson)
+		},
 	},
 
 	MiniGames = {

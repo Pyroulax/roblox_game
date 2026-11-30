@@ -1,10 +1,11 @@
 --!strict
--- DataService : persistance des données du commerce (schéma v1, docs/specs/V1_GAMEPLAY.md §7).
+-- DataService : persistance des données du commerce.
+-- Schéma v2 : docs/specs/V1_GAMEPLAY.md §7 + docs/specs/V1_4_LOT_A.md §7 (migration v1 -> v2 incluse).
 -- Propriétaire : roblox-donnees-sauvegardes. Les autres agents demandent l'ajout de champs.
 --
 -- Stockage : DataStore "LEpiSeRit_Shop_v1", clé "shop_<UserId>".
 -- Valeur stockée (enveloppe) :
---   { data = <Data v1>, session = { id = string, time = number } | nil }
+--   { data = <Data>, session = { id = string, time = number } | nil }
 -- `session` est un verrou léger : il indique quel serveur utilise la sauvegarde.
 -- Il expire après LOCK_EXPIRY secondes sans rafraîchissement (l'autosave le rafraîchit).
 --
@@ -42,17 +43,23 @@ export type Totals = {
 	bankruptcies: number,
 }
 
+export type EmployeeData = { level: number, xp: number }
+
 export type Data = {
 	version: number,
 	money: number,
 	reputation: number,
 	day: number,
-	stockLots: { [string]: { Lot } },
+	stockLots: { [string]: { Lot } }, -- réserve (chambre froide), par produit
+	displayLots: { [string]: { Lot } }, -- v2 : vitrine, par produit
+	toStoreLots: { [string]: { Lot } }, -- v2 : cartons à ranger, par produit OU ingrédient
+	ingredientLots: { [string]: { Lot } }, -- v2 : réserve d'ingrédients (kits)
 	prices: { [string]: number },
-	pendingDeliveries: { [string]: number },
+	pendingDeliveries: { [string]: number }, -- produits ET ingrédients (v2)
 	supplierBill: number,
 	month: MonthStats,
 	totals: Totals,
+	employees: { [string]: EmployeeData }, -- v2 : par id de GameConfig.Employees.Roster
 }
 
 type Session = {
@@ -69,7 +76,7 @@ type Session = {
 
 local STORE_NAME = "LEpiSeRit_Shop_v1"
 local KEY_PREFIX = "shop_"
-local CURRENT_VERSION = 1
+local CURRENT_VERSION = 2
 
 local LOCK_EXPIRY = 300 -- s : un verrou plus vieux est considéré comme abandonné
 local LOCK_RETRIES = 3 -- tentatives si la sauvegarde est verrouillée par un autre serveur
@@ -205,40 +212,7 @@ local function updateWithRetry(key: string, transform: (any, any) -> (any, any))
 	return false, lastErr, false
 end
 
--- Valeurs par défaut ----------------------------------------------------------------
-
-local function newMonth(): MonthStats
-	return { revenue = 0, supplierCosts = 0, tips = 0, customersServed = 0, customersLost = 0, waste = 0 }
-end
-
-local function newTotals(): Totals
-	return { revenue = 0, customersServed = 0, customersLost = 0, daysPlayed = 0, bankruptcies = 0 }
-end
-
-function DataService.NewDefault(): Data
-	local stockLots: { [string]: { Lot } } = {}
-	local prices: { [string]: number } = {}
-	local pending: { [string]: number } = {}
-	for _, p in Products.List do
-		stockLots[p.id] = if p.startStock > 0 then { { qty = p.startStock, expiresDay = 1 + p.shelfLife - 1 } } else {}
-		prices[p.id] = p.sellPrice
-		pending[p.id] = 0
-	end
-	return {
-		version = CURRENT_VERSION,
-		money = GameConfig.Economy.StartMoney,
-		reputation = GameConfig.Economy.StartReputation,
-		day = 1,
-		stockLots = stockLots,
-		prices = prices,
-		pendingDeliveries = pending,
-		supplierBill = 0,
-		month = newMonth(),
-		totals = newTotals(),
-	}
-end
-
--- Validation / assainissement --------------------------------------------------------
+-- Utilitaires numériques --------------------------------------------------------------
 
 local function isFiniteNumber(v: any): boolean
 	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -254,6 +228,191 @@ end
 local function int(v: any, default: number, minV: number, maxV: number): number
 	return math.floor(num(v, default, minV, maxV))
 end
+
+-- Arrondi au millionième (évite 1.2000000000000002 kg après des soustractions).
+local function round6(x: number): number
+	return math.floor(x * 1e6 + 0.5) / 1e6
+end
+
+local EPS = 1e-6
+
+-- Lots (utilitaires purs, exposés au gameplay) -----------------------------------------
+
+local function sortLots(lots: { Lot })
+	table.sort(lots, function(a, b)
+		return a.expiresDay < b.expiresDay
+	end)
+end
+
+-- Somme des quantités d'une liste de lots.
+function DataService.LotsTotal(lots: { Lot }?): number
+	local total = 0
+	if lots then
+		for _, lot in lots do
+			total += lot.qty
+		end
+	end
+	return round6(total)
+end
+
+-- Ajoute une quantité à une liste de lots (fusion avec un lot de même échéance), garde l'ordre FIFO.
+function DataService.AddLot(lots: { Lot }, qty: number, expiresDay: number)
+	qty = round6(qty)
+	if qty <= EPS then
+		return
+	end
+	for _, lot in lots do
+		if lot.expiresDay == expiresDay then
+			lot.qty = round6(lot.qty + qty)
+			return
+		end
+	end
+	table.insert(lots, { qty = qty, expiresDay = expiresDay })
+	sortLots(lots)
+end
+
+-- Retire jusqu'à `qty` des lots les plus anciens (FIFO), en place.
+-- Renvoie (lots retirés avec leur échéance, quantité réellement retirée).
+function DataService.TakeFIFO(lots: { Lot }, qty: number): ({ Lot }, number)
+	local taken: { Lot } = {}
+	local remaining = round6(qty)
+	local total = 0
+	while remaining > EPS and #lots > 0 do
+		local lot = lots[1]
+		local part = math.min(lot.qty, remaining)
+		lot.qty = round6(lot.qty - part)
+		remaining = round6(remaining - part)
+		total += part
+		table.insert(taken, { qty = round6(part), expiresDay = lot.expiresDay })
+		if lot.qty <= EPS then
+			table.remove(lots, 1)
+		end
+	end
+	return taken, round6(total)
+end
+
+-- Capacité de la vitrine pour un produit (kg ou pièces) ; 0 si produit inconnu.
+function DataService.DisplayCapacity(productId: string): number
+	local p = Products.Get(productId)
+	if not p then
+		return 0
+	end
+	return if p.unit == "kg" then GameConfig.Display.CapacityKg else GameConfig.Display.CapacityPieces
+end
+
+-- Transfère des lots de la réserve (stockLots) vers la vitrine (displayLots), FIFO, en conservant
+-- l'échéance des lots. Remplit jusqu'à `targetQty` (par défaut : la capacité), jamais au-delà de la capacité.
+-- Produits à l'unité : quantités entières. Renvoie la quantité transférée.
+-- `data` doit avoir des tables `stockLots` et `displayLots` (schéma v2).
+function DataService.FillDisplay(data: any, productId: string, targetQty: number?): number
+	local p = Products.Get(productId)
+	if not p then
+		return 0
+	end
+	local capacity = DataService.DisplayCapacity(productId)
+	local target = math.min(if targetQty ~= nil then targetQty else capacity, capacity)
+	if p.unit == "piece" then
+		target = math.floor(target + EPS)
+	end
+	data.stockLots[productId] = data.stockLots[productId] or {}
+	data.displayLots[productId] = data.displayLots[productId] or {}
+	local stock: { Lot } = data.stockLots[productId]
+	local display: { Lot } = data.displayLots[productId]
+
+	local amount = math.min(target - DataService.LotsTotal(display), DataService.LotsTotal(stock))
+	if p.unit == "piece" then
+		amount = math.floor(amount + EPS)
+	end
+	amount = round6(amount)
+	if amount <= EPS then
+		return 0
+	end
+	local taken, moved = DataService.TakeFIFO(stock, amount)
+	for _, lot in taken do
+		DataService.AddLot(display, lot.qty, lot.expiresDay)
+	end
+	return moved
+end
+
+-- Remplissage de départ de toutes les vitrines (StartFillFraction × capacité).
+local function fillAllDisplaysAtStart(data: any)
+	for _, p in Products.List do
+		DataService.FillDisplay(data, p.id, GameConfig.Display.StartFillFraction * DataService.DisplayCapacity(p.id))
+	end
+end
+
+-- Valeurs par défaut ----------------------------------------------------------------
+
+-- Ingrédients offerts en début de partie (spec V1.4 §7).
+local START_INGREDIENTS: { [string]: number } = { kit_lasagnes = 1, kit_tiramisu = 1 }
+
+local function newMonth(): MonthStats
+	return { revenue = 0, supplierCosts = 0, tips = 0, customersServed = 0, customersLost = 0, waste = 0 }
+end
+
+local function newTotals(): Totals
+	return { revenue = 0, customersServed = 0, customersLost = 0, daysPlayed = 0, bankruptcies = 0 }
+end
+
+local function newEmployees(): { [string]: EmployeeData }
+	local out: { [string]: EmployeeData } = {}
+	for _, e in GameConfig.Employees.Roster do
+		out[e.id] = { level = 1, xp = 0 }
+	end
+	return out
+end
+
+-- Tous les ids qui peuvent être en cartons à ranger / commandés : produits et ingrédients.
+local function forEachSupplyId(fn: (string) -> ())
+	for _, p in Products.List do
+		fn(p.id)
+	end
+	for _, ing in Products.Ingredients do
+		fn(ing.id)
+	end
+end
+
+function DataService.NewDefault(): Data
+	local stockLots: { [string]: { Lot } } = {}
+	local displayLots: { [string]: { Lot } } = {}
+	local toStoreLots: { [string]: { Lot } } = {}
+	local ingredientLots: { [string]: { Lot } } = {}
+	local prices: { [string]: number } = {}
+	local pending: { [string]: number } = {}
+	for _, p in Products.List do
+		stockLots[p.id] = if p.startStock > 0 then { { qty = p.startStock, expiresDay = 1 + p.shelfLife - 1 } } else {}
+		displayLots[p.id] = {}
+		prices[p.id] = p.sellPrice
+	end
+	forEachSupplyId(function(id)
+		toStoreLots[id] = {}
+		pending[id] = 0
+	end)
+	for _, ing in Products.Ingredients do
+		local startQty = START_INGREDIENTS[ing.id] or 0
+		ingredientLots[ing.id] = if startQty > 0 then { { qty = startQty, expiresDay = 1 + ing.shelfLife - 1 } } else {}
+	end
+	local data: Data = {
+		version = CURRENT_VERSION,
+		money = GameConfig.Economy.StartMoney,
+		reputation = GameConfig.Economy.StartReputation,
+		day = 1,
+		stockLots = stockLots,
+		displayLots = displayLots,
+		toStoreLots = toStoreLots,
+		ingredientLots = ingredientLots,
+		prices = prices,
+		pendingDeliveries = pending,
+		supplierBill = 0,
+		month = newMonth(),
+		totals = newTotals(),
+		employees = newEmployees(),
+	}
+	fillAllDisplaysAtStart(data)
+	return data
+end
+
+-- Validation / assainissement --------------------------------------------------------
 
 local function sanitizeCounters(raw: any, template: { [string]: number }, integerKeys: { [string]: boolean })
 	local src = if type(raw) == "table" then raw else {}
@@ -271,46 +430,100 @@ end
 local MONTH_INT = { customersServed = true, customersLost = true }
 local TOTALS_INT = { customersServed = true, customersLost = true, daysPlayed = true, bankruptcies = true }
 
--- Construit une table propre à partir de données brutes (v1) : types, bornes, produits connus.
+-- Liste de lots valides (qty > 0 finie, échéance entière >= 1), fusionnés par échéance, triés FIFO.
+local function sanitizeLotList(list: any): { Lot }
+	local lots: { Lot } = {}
+	if type(list) ~= "table" then
+		return lots
+	end
+	local count = 0
+	for _, lot in list do
+		if count >= MAX_LOTS_PER_PRODUCT then
+			break
+		end
+		count += 1
+		if type(lot) == "table" and isFiniteNumber(lot.qty) and lot.qty > EPS and isFiniteNumber(lot.expiresDay) then
+			DataService.AddLot(
+				lots,
+				math.min(lot.qty, QTY_LIMIT),
+				math.clamp(math.floor(lot.expiresDay), 1, DAY_LIMIT + 1000)
+			)
+		end
+	end
+	return lots
+end
+
+-- Table { [id] = lots } limitée aux ids fournis (les ids inconnus sont ignorés, les manquants vides).
+local function sanitizeLotMap(raw: any, ids: { string }): { [string]: { Lot } }
+	local src = if type(raw) == "table" then raw else {}
+	local out: { [string]: { Lot } } = {}
+	for _, id in ids do
+		out[id] = sanitizeLotList(src[id])
+	end
+	return out
+end
+
+local PRODUCT_IDS: { string } = {}
+for _, p in Products.List do
+	table.insert(PRODUCT_IDS, p.id)
+end
+local INGREDIENT_IDS: { string } = {}
+for _, ing in Products.Ingredients do
+	table.insert(INGREDIENT_IDS, ing.id)
+end
+local SUPPLY_IDS: { string } = {}
+forEachSupplyId(function(id)
+	table.insert(SUPPLY_IDS, id)
+end)
+
+-- Construit une table propre à partir de données brutes (v2) : types, bornes, ids connus.
 -- Ne modifie pas `raw`. Les champs inconnus sont ignorés.
 local function sanitize(raw: any): Data
 	local src = if type(raw) == "table" then raw else {}
 	local economy = GameConfig.Economy
 
-	local rawLots = if type(src.stockLots) == "table" then src.stockLots else {}
 	local rawPrices = if type(src.prices) == "table" then src.prices else {}
 	local rawPending = if type(src.pendingDeliveries) == "table" then src.pendingDeliveries else {}
+	local rawEmployees = if type(src.employees) == "table" then src.employees else {}
 
-	local stockLots: { [string]: { Lot } } = {}
+	local stockLots = sanitizeLotMap(src.stockLots, PRODUCT_IDS)
+	local displayLots = sanitizeLotMap(src.displayLots, PRODUCT_IDS)
+	local toStoreLots = sanitizeLotMap(src.toStoreLots, SUPPLY_IDS)
+	local ingredientLots = sanitizeLotMap(src.ingredientLots, INGREDIENT_IDS)
+
 	local prices: { [string]: number } = {}
 	local pending: { [string]: number } = {}
 
-	-- Seuls les produits du catalogue sont conservés ; les manquants reçoivent leurs valeurs par défaut
-	-- (stock vide, prix par défaut, aucune livraison en attente).
 	for _, p in Products.List do
-		local lots: { Lot } = {}
-		local list = rawLots[p.id]
-		if type(list) == "table" then
-			for _, lot in list do
-				if #lots >= MAX_LOTS_PER_PRODUCT then
-					break
-				end
-				if type(lot) == "table" and isFiniteNumber(lot.qty) and lot.qty > 0 and isFiniteNumber(lot.expiresDay) then
-					table.insert(lots, {
-						qty = math.min(lot.qty, QTY_LIMIT),
-						expiresDay = math.clamp(math.floor(lot.expiresDay), 1, DAY_LIMIT + 1000),
-					})
-				end
+		-- Vitrine au-delà de la capacité (capacité réduite dans la config...) : l'excédent,
+		-- pris sur les lots les plus récents, retourne en réserve (aucune perte).
+		local display = displayLots[p.id]
+		local excess = round6(DataService.LotsTotal(display) - DataService.DisplayCapacity(p.id))
+		while excess > EPS and #display > 0 do
+			local lot = display[#display]
+			local part = math.min(lot.qty, excess)
+			lot.qty = round6(lot.qty - part)
+			excess = round6(excess - part)
+			DataService.AddLot(stockLots[p.id], part, lot.expiresDay)
+			if lot.qty <= EPS then
+				table.remove(display, #display)
 			end
 		end
-		-- FIFO : les lots qui périment le plus tôt d'abord.
-		table.sort(lots, function(a, b)
-			return a.expiresDay < b.expiresDay
-		end)
-		stockLots[p.id] = lots
 
 		prices[p.id] = num(rawPrices[p.id], p.sellPrice, economy.MinPrice, p.sellPrice * economy.MaxPriceFactor)
-		pending[p.id] = int(rawPending[p.id], 0, 0, QTY_LIMIT)
+	end
+	for _, id in SUPPLY_IDS do
+		pending[id] = int(rawPending[id], 0, 0, QTY_LIMIT)
+	end
+
+	local employees: { [string]: EmployeeData } = {}
+	for _, e in GameConfig.Employees.Roster do
+		local r = rawEmployees[e.id]
+		local srcE = if type(r) == "table" then r else {}
+		employees[e.id] = {
+			level = int(srcE.level, 1, 1, GameConfig.Employees.MaxLevel),
+			xp = num(srcE.xp, 0, 0, COUNTER_LIMIT),
+		}
 	end
 
 	return {
@@ -319,19 +532,36 @@ local function sanitize(raw: any): Data
 		reputation = num(src.reputation, economy.StartReputation, 0, 100),
 		day = int(src.day, 1, 1, DAY_LIMIT),
 		stockLots = stockLots,
+		displayLots = displayLots,
+		toStoreLots = toStoreLots,
+		ingredientLots = ingredientLots,
 		prices = prices,
 		pendingDeliveries = pending,
 		supplierBill = num(src.supplierBill, 0, 0, MONEY_LIMIT),
 		month = sanitizeCounters(src.month, newMonth() :: any, MONTH_INT) :: any,
 		totals = sanitizeCounters(src.totals, newTotals() :: any, TOTALS_INT) :: any,
+		employees = employees,
 	}
 end
 
 -- Migrations ---------------------------------------------------------------------
--- MIGRATIONS[n] transforme des données version n en version n + 1 (sur une copie).
--- Pour passer en v2 : ajouter MIGRATIONS[1], monter CURRENT_VERSION, adapter `sanitize`
--- et tester sur des données v1 d'exemple. Ne jamais supprimer une migration existante.
+-- MIGRATIONS[n] transforme des données version n en version n + 1 sur une COPIE (jamais `raw`).
+-- Pour une nouvelle version : ajouter MIGRATIONS[n], monter CURRENT_VERSION, adapter `sanitize`
+-- et tester sur des données d'exemple de la version précédente. Ne jamais supprimer une migration.
 local MIGRATIONS: { [number]: (any) -> any } = {}
+
+-- v1 -> v2 (spec V1.4 §7) : vitrine remplie à StartFillFraction depuis la réserve (FIFO),
+-- cartons à ranger et ingrédients vides, employés niveau 1.
+MIGRATIONS[1] = function(raw: any): any
+	local out = table.clone(raw)
+	out.stockLots = sanitizeLotMap(raw.stockLots, PRODUCT_IDS)
+	out.displayLots = sanitizeLotMap(nil, PRODUCT_IDS)
+	out.toStoreLots = sanitizeLotMap(nil, SUPPLY_IDS)
+	out.ingredientLots = sanitizeLotMap(nil, INGREDIENT_IDS)
+	out.employees = newEmployees()
+	fillAllDisplaysAtStart(out)
+	return out
+end
 
 -- Renvoie (données brutes migrées, ok). ok = false si la version est plus récente que ce code
 -- (un serveur plus ancien ne doit pas réécrire des données d'une version future).

@@ -10,6 +10,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Format = require(Shared:WaitForChild("Format") :: ModuleScript)
 local GameConfig = require(Shared:WaitForChild("Config"):WaitForChild("GameConfig") :: ModuleScript) :: any
+local Products = require(Shared:WaitForChild("Config"):WaitForChild("Products") :: ModuleScript)
 
 local Theme = require(script.Parent.Theme)
 local C = Theme.Colors
@@ -22,6 +23,22 @@ local PHASES: { [string]: { text: string, color: Color3 } } = {
 	Bilan = { text = "Bilan", color = C.Inox },
 	Faillite = { text = "Faillite", color = C.Danger },
 }
+
+-- Mission en version courte pour le HUD : « vitrine Coppa », « rangement », « cuisine Lasagnes ».
+local function shortMission(m: any): string
+	local function nameOf(id: any): string
+		local p = if type(id) == "string" then Products.Get(id) else nil
+		return if p then p.name else tostring(id)
+	end
+	if m.type == "refill" then
+		return "vitrine " .. nameOf(m.productId)
+	elseif m.type == "store" then
+		return "rangement"
+	elseif m.type == "cook" then
+		return "cuisine " .. nameOf(m.recipe)
+	end
+	return if type(m.label) == "string" then m.label else tostring(m.type)
+end
 
 -- Nom du jour : snapshot.weekdayName, sinon calcul depuis GameConfig.Time (spec V1.3 §4).
 local function weekdayNameOf(weekday: any, day: number): string
@@ -213,6 +230,25 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 
 	-- En première personne la souris est verrouillée : chaque bouton a aussi une touche (affichée au clavier).
 	local kb = UserInputService.KeyboardEnabled
+	-- Indicateur des missions de l'équipe, au-dessus des boutons (ne décale pas le panneau de commande).
+	local missionsLabel = Theme.label({
+		Name = "Missions",
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = C.Black,
+		BackgroundTransparency = 0.2,
+		FontFace = Theme.Font.Bold,
+		TextSize = 14,
+		RichText = true,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		LayoutOrder = 0,
+		Visible = false,
+		Parent = actions,
+	})
+	Theme.corner(missionsLabel, 8)
+	Theme.padding(missionsLabel, 6, 8)
+
 	local keyO = if kb then " (O)" else ""
 	local openBtn = Theme.button("Ouvrir la boutique" .. keyO, "primary", { Name = "OpenShop", LayoutOrder = 1, Visible = false, Parent = actions })
 	local nextBtn = Theme.button(if kb then "Journée suivante (N)" else "Journée suivante", "primary", { Name = "NextDay", LayoutOrder = 2, Visible = false, Parent = actions })
@@ -291,6 +327,26 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 		waitLabel.Text = string.format("En attente : %d", Theme.num(s.waitingCustomers, 0))
 
 		warning.Visible = s.persistence == false
+
+		-- Missions en cours de l'équipe (V1.4) : « Marco : vitrine Coppa 60 % ».
+		local lines = {}
+		if type(s.employees) == "table" then
+			for _, e in s.employees do
+				if type(e) == "table" and type(e.mission) == "table" then
+					local name = if type(e.name) == "string" then e.name else tostring(e.id)
+					local queued = if type(e.queue) == "table" then #e.queue else 0
+					table.insert(lines, string.format(
+						"%s : %s %d %%%s",
+						name,
+						shortMission(e.mission),
+						math.floor(math.clamp(Theme.num(e.progress, 0), 0, 1) * 100 + 0.5),
+						if queued > 0 then string.format(' <font color="%s">(+%d)</font>', Theme.hex(C.Inox), queued) else ""
+					))
+				end
+			end
+		end
+		missionsLabel.Visible = #lines > 0
+		missionsLabel.Text = table.concat(lines, "\n")
 
 		openBtn.Visible = phase == "Preparation" or phase == "Pause"
 		nextBtn.Visible = phase == "Bilan"

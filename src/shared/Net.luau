@@ -26,6 +26,8 @@ Net.Functions = {
 	"PlaceSupplierOrder", -- ({[productId]: number}) -> ok, message
 	"SetPrice", -- (productId, price) -> ok, message
 	"Restart", -- () -> ok, message (seulement en faillite)
+	"AssignMission", -- (employeeId, mission) -> ok, message — V1.4
+	"CancelMission", -- (employeeId, queueIndex) -> ok, message — V1.4
 }
 
 local FOLDER_NAME = "Remotes"

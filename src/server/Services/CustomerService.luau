@@ -138,8 +138,17 @@ local function productWeight(p: Products.Product): number
 	return rarity * math.max(0, 1 - CFG.PriceSensitivity * (price / p.sellPrice - 1))
 end
 
+-- V1.4 §2 : quantité max commandable selon la VITRINE (kg : marge pour l'écart de pesée).
+local DISPLAY_KG_ORDER_MARGIN = 0.8
+local function maxOrderQty(p: Products.Product): number
+	local shown = ShopState.DisplayTotal(p.id)
+	local cap = if p.unit == "kg" then shown * 1000 * DISPLAY_KG_ORDER_MARGIN else shown
+	return math.min(p.orderMax, math.floor(cap / p.orderStep + 1e-6) * p.orderStep)
+end
+
 local function randomQty(p: Products.Product): number
-	local steps = math.floor((p.orderMax - p.orderMin) / p.orderStep)
+	local top = math.max(p.orderMin, maxOrderQty(p))
+	local steps = math.floor((top - p.orderMin) / p.orderStep)
 	return p.orderMin + rng:NextInteger(0, math.max(0, steps)) * p.orderStep
 end
 
@@ -148,7 +157,8 @@ local function generateOrder(): ({ OrderLine }?, string?)
 	local candidates: { { p: Products.Product, w: number } } = {}
 	local inStock = 0
 	for _, p in Products.List do
-		if ShopState.StockTotal(p.id) > 0 then
+		-- V1.4 §2 : seuls les produits en vitrine (en quantité suffisante) peuvent être commandés.
+		if maxOrderQty(p) >= p.orderMin then
 			inStock += 1
 			local w = productWeight(p)
 			if w > 0 then
@@ -993,7 +1003,7 @@ local function spawnCustomer()
 		EconomyService.RecordLost()
 		if reason == "stock" then
 			EconomyService.AddReputation(-NO_STOCK_REPUTATION_LOSS)
-			ShopState.Notify(nil, "Un client est reparti : plus rien en stock !", "warning")
+			ShopState.Notify(nil, "Un client est reparti : les vitrines sont vides !", "warning")
 		else
 			ShopState.Notify(nil, "Un client est reparti : les prix sont trop élevés.", "warning")
 		end

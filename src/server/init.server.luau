@@ -21,6 +21,7 @@ local OrderService = require(Services.OrderService)
 local TimeService = require(Services.TimeService)
 local DisplayService = require(Services.DisplayService)
 local BarrelService = require(Services.BarrelService)
+local EmployeeService = require(Services.EmployeeService)
 
 DataService.Init()
 ShopState.Init()
@@ -29,6 +30,7 @@ OrderService.Init()
 TimeService.Init()
 DisplayService.Init()
 BarrelService.Init()
+EmployeeService.Init()
 
 -- Le changement de propriétaire (ou un Restart) vide la boutique.
 ShopState.OwnerChanged:Connect(function()
@@ -77,6 +79,8 @@ bindAction("NextDay", TimeService.NextDay)
 bindAction("PlaceSupplierOrder", StockService.PlaceSupplierOrder)
 bindAction("SetPrice", StockService.SetPrice)
 bindAction("Restart", EconomyService.Restart)
+bindAction("AssignMission", EmployeeService.AssignMission) -- V1.4
+bindAction("CancelMission", EmployeeService.CancelMission) -- V1.4
 
 Net.Func("GetState").OnServerInvoke = function(player: Player)
 	if not RateLimit.Allow(player, "GetState", FUNCTION_RATE, FUNCTION_BURST) then
