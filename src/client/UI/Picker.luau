@@ -21,6 +21,7 @@ local C = Theme.Colors
 local LOCAL_COPY_TAG = "EpiPickCopy"
 local MOUSE_TOLERANCE = 4 -- px autour de la boîte projetée
 local TOUCH_TOLERANCE = 14
+local TAP_MAX_MOVE = 14 -- px : au-delà, un toucher est un glissement (défilement), pas un choix
 
 export type Picker = {
 	start: (options: { string }, onPick: (productId: string) -> ()) -> (),
@@ -148,10 +149,41 @@ function Picker.new(): Picker
 		nameGui, nameLabel = g, lbl
 		return lbl
 	end
+	-- Centre monde d'une cible.
+	local function centerOf(t: Target): Vector3
+		local sum = Vector3.zero
+		for _, w in t.corners do
+			sum += w
+		end
+		return sum / math.max(#t.corners, 1)
+	end
+
 	local function moveNameTag()
 		if nameLabel and nameLabel.Visible then
-			local m = UserInputService:GetMouseLocation()
-			nameLabel.Position = UDim2.fromOffset(m.X, m.Y - 18)
+			local cur = hovered
+			local cam = workspace.CurrentCamera
+			if selectedIndex ~= 0 and cur and cam then
+				-- Sélection manette/clavier : l'étiquette se place au-dessus de l'article.
+				local v = cam:WorldToViewportPoint(centerOf(cur))
+				nameLabel.Position = UDim2.fromOffset(v.X, v.Y - 40)
+			else
+				local m = UserInputService:GetMouseLocation()
+				nameLabel.Position = UDim2.fromOffset(m.X, m.Y - 18)
+			end
+		end
+	end
+
+	-- Module Animation (facultatif) : recentrage du gros plan sur l'article sélectionné.
+	local function setPanFocus(pos: Vector3?)
+		local client = script.Parent and script.Parent.Parent
+		local anim = client and client:FindFirstChild("Animation")
+		if anim then
+			pcall(function()
+				local mod = require(anim :: any) :: any
+				if mod.PickFocus then
+					mod.PickFocus(pos)
+				end
+			end)
 		end
 	end
 
@@ -165,7 +197,7 @@ function Picker.new(): Picker
 		if t then
 			local prod = Products.Get(t.productId)
 			lbl.Text = if prod then prod.name else t.productId
-			lbl.Visible = UserInputService.MouseEnabled and not UserInputService.TouchEnabled
+			lbl.Visible = selectedIndex ~= 0 or (UserInputService.MouseEnabled and not UserInputService.TouchEnabled)
 			moveNameTag()
 		else
 			lbl.Visible = false
@@ -291,6 +323,7 @@ function Picker.new(): Picker
 		setHover(nil)
 		table.clear(targets)
 		selectedIndex = 0
+		setPanFocus(nil)
 	end
 
 	local function start(options: { string }, onPick: (string) -> ())
@@ -333,6 +366,7 @@ function Picker.new(): Picker
 		-- Survol à la souris : suivi tant que la fenêtre est ouverte (déconnecté dans stop()).
 		table.insert(conns, RunService.RenderStepped:Connect(function()
 			if selectedIndex ~= 0 then
+				moveNameTag() -- la vue peut défiler : l'étiquette suit l'article sélectionné
 				return -- sélection manette/clavier en cours : elle prime sur le pointeur
 			end
 			-- Survol dès qu'une souris existe (ne dépend plus du dernier type d'entrée : après la touche E,
@@ -344,9 +378,13 @@ function Picker.new(): Picker
 		table.insert(conns, UserInputService.InputChanged:Connect(function(input: InputObject)
 			if input.UserInputType == Enum.UserInputType.MouseMovement and selectedIndex ~= 0 then
 				selectedIndex = 0 -- la souris reprend la main
+				setPanFocus(nil)
 			end
 		end))
-		-- Clic / toucher : choix (les clics sur les boutons de l'interface sont ignorés).
+		-- Clic : choix (les clics sur les boutons de l'interface sont ignorés).
+		-- Toucher : choix au relâcher, seulement si le doigt n'a presque pas bougé
+		-- (glisser fait défiler la vitrine, voir Animation/Placement).
+		local touchStarts: { [InputObject]: Vector3 } = {}
 		table.insert(conns, UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean)
 			if processed or not active then
 				return
@@ -354,13 +392,24 @@ function Picker.new(): Picker
 			if input.UserInputType == Enum.UserInputType.MouseButton1 then
 				choose(targetAt(UserInputService:GetMouseLocation(), MOUSE_TOLERANCE))
 			elseif input.UserInputType == Enum.UserInputType.Touch then
-				local inset = GuiService:GetGuiInset()
-				local p = Vector2.new(input.Position.X, input.Position.Y) + inset
-				local t = targetAt(p, TOUCH_TOLERANCE)
-				if t then
-					setHover(t)
-					choose(t)
-				end
+				touchStarts[input] = input.Position
+			end
+		end))
+		table.insert(conns, UserInputService.InputEnded:Connect(function(input: InputObject)
+			local start = touchStarts[input]
+			touchStarts[input] = nil
+			if not start or not active or input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			if (input.Position - start).Magnitude > TAP_MAX_MOVE then
+				return -- c'était un glissement
+			end
+			local inset = GuiService:GetGuiInset()
+			local p = Vector2.new(input.Position.X, input.Position.Y) + inset
+			local t = targetAt(p, TOUCH_TOLERANCE)
+			if t then
+				setHover(t)
+				choose(t)
 			end
 		end))
 	end
@@ -377,12 +426,9 @@ function Picker.new(): Picker
 		local visible: { { t: Target, x: number } } = {}
 		for _, t in targets do
 			if not isHidden(t) then
-				local sum = Vector3.zero
-				for _, w in t.corners do
-					sum += w
-				end
-				local v, onScreen = camera:WorldToViewportPoint(sum / #t.corners)
-				if onScreen then
+				-- Articles devant la caméra, même hors champ : la vue glisse ensuite jusqu'à eux.
+				local v = camera:WorldToViewportPoint(centerOf(t))
+				if v.Z > 0 then
 					table.insert(visible, { t = t, x = v.X })
 				end
 			end
@@ -403,7 +449,13 @@ function Picker.new(): Picker
 			then (if direction >= 0 then 1 else #visible)
 			else ((current - 1 + (if direction >= 0 then 1 else -1)) % #visible) + 1
 		selectedIndex = nextIndex
-		setHover(visible[nextIndex].t)
+		local chosen = visible[nextIndex].t
+		setHover(chosen)
+		setPanFocus(centerOf(chosen))
+		if nameLabel then
+			nameLabel.Visible = true
+			moveNameTag()
+		end
 	end
 
 	return {

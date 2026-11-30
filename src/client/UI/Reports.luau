@@ -283,6 +283,19 @@ function Reports.new(gui: ScreenGui, ctx: Theme.Ctx): Reports
 		end
 	end)
 
+	-- Manette : B ferme le rapport affiché (sauf la faillite, qui demande « Recommencer »).
+	-- A valide le bouton sélectionné (navigation manette standard, focus sur le bouton principal).
+	game:GetService("ContextActionService"):BindActionAtPriority("EpiReportsBack", function(_: string, inputState: Enum.UserInputState, _: InputObject)
+		if not gui.Enabled or not current then
+			return Enum.ContextActionResult.Pass
+		end
+		if inputState == Enum.UserInputState.Begin and current.kind ~= "gameover" then
+			Theme.unfocus(gui)
+			hide()
+		end
+		return Enum.ContextActionResult.Sink
+	end, false, Enum.ContextActionPriority.High.Value, Enum.KeyCode.ButtonB)
+
 	local function asTable(v: any): { [string]: any }
 		return if type(v) == "table" then v else {}
 	end

@@ -27,6 +27,7 @@ local SERVICE = GameConfig.Service
 local STATION_PROMPT_DISTANCE = 10 -- première personne : on vise l'objet (V1 : 8)
 local TRIGGER_DISTANCE_MARGIN = 4 -- tolérance serveur au déclenchement d'un prompt (latence)
 local MIN_MINIGAME_SECONDS = 0.25 -- un résultat plus rapide est refusé (anti-triche simple)
+local PENDING_STALE_SECONDS = 90 -- au-delà, un mini-jeu sans réponse est considéré comme perdu
 local ORDER_REFRESH_INTERVAL = 1 -- s : envoi périodique de OrderUpdated (patience)
 local MAX_ID_LENGTH = 64
 
@@ -690,6 +691,15 @@ local function onStationTriggered(player: Player, stationName: string)
 	if not playerNearStation(player, stationName, STATION_PROMPT_DISTANCE + TRIGGER_DISTANCE_MARGIN) then
 		ShopState.Notify(player, "Rapproche-toi du poste.", "warning")
 		return
+	end
+	-- Une action (mini-jeu) est déjà en cours : on ne démarre rien d'autre tant qu'elle n'est pas finie ou annulée.
+	-- Garde-fou : un jeton très ancien (fenêtre perdue côté client) est abandonné.
+	if pending and pending.player == player then
+		if os.clock() - pending.startedAt < PENDING_STALE_SECONDS then
+			ShopState.Notify(player, "Termine d'abord l'action en cours.", "info")
+			return
+		end
+		pending = nil
 	end
 
 	local stage = stageOf(order)

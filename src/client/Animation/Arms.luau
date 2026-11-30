@@ -11,6 +11,8 @@
 --   * ou un CFrame « prise » (Arms.grip) : position de la main, LookVector = direction des
 --     doigts, UpVector = normale de la paume.
 -- Manches de tablier : cylindres locaux soudés aux bras (option, couleur réglable).
+-- Patron : avant-bras, mains fines et manches retroussées en MeshParts (Assets.Patron), soudés
+-- au coude / poignet R15 et affichés à la place des parts R15 quand le bras est levé.
 
 local RunService = game:GetService("RunService")
 
@@ -41,6 +43,7 @@ type ArmState = {
 	elbow: Joint,
 	wrist: Joint,
 	parts: { BasePart },
+	hidden: { BasePart }, -- parts R15 d'origine masquées quand les maillages du patron sont affichés
 	weight: number,
 	targetLocal: Vector3?, -- position lissée, espace caméra
 	rotLocal: CFrame?, -- orientation de main lissée, espace caméra
@@ -65,6 +68,18 @@ local cuffColor: Color3? = nil
 local FOREARM_SLIM = 0.6
 local HAND_SLIM = 0.62
 local HAND_LENGTH = 0.85
+
+-- Avant-bras et mains fines du patron (modèle Blender « PatronMains ») : MeshParts de
+-- ReplicatedStorage.Assets.Patron clonées côté client et soudées au poignet / coude R15.
+-- Chaque MeshPart porte les attributs « Articulation » (nom de l'attachement R15),
+-- « OffsetArticulation » (CFrame du MeshPart dans le repère de cet attachement) et, pour
+-- l'avant-bras et la manche, « LongueurModele » (longueur coude-poignet du modèle, en studs).
+-- Repli : si le dossier ou un attachement manque, on garde les parts R15 affinées.
+local usePatronMeshes = true
+local PATRON_PIECES: { [string]: { hand: string, forearm: { string } } } = {
+	Right = { hand = "Main_Droite", forearm = { "AvantBras_Droit", "Manche_Droite" } },
+	Left = { hand = "Main_Gauche", forearm = { "AvantBras_Gauche", "Manche_Gauche" } },
+}
 
 local arms: { [Side]: ArmState } = {}
 local targets: { [Side]: { [Layer]: TargetFn? } } = { Left = {}, Right = {} }
@@ -387,7 +402,24 @@ local function renderVisibility()
 	end
 	updateHandLight(any)
 	for _, arm in arms do
-		if arm.weight > VISIBLE_WEIGHT then
+		local visible = arm.weight > VISIBLE_WEIGHT
+		if #arm.hidden > 0 then
+			-- Maillages du patron (hors personnage) : affichés seulement quand le bras est levé ;
+			-- les parts R15 d'origine sont alors masquées. Bras baissé : la caméra gère ces
+			-- dernières comme d'habitude (masquées en première personne).
+			for _, p in arm.parts do
+				if p.Parent then
+					p.LocalTransparencyModifier = if visible then 0 else 1
+				end
+			end
+			if visible then
+				for _, p in arm.hidden do
+					if p.Parent then
+						p.LocalTransparencyModifier = 1
+					end
+				end
+			end
+		elseif visible then
 			for _, p in arm.parts do
 				if p.Parent then
 					p.LocalTransparencyModifier = 0
@@ -479,11 +511,122 @@ local function setupArm(char: Model, side: Side): ArmState?
 		elbow = elbow,
 		wrist = wrist,
 		parts = parts,
+		hidden = {},
 		weight = 0,
 		targetLocal = nil,
 		rotLocal = nil,
 		targets = targets[side],
 	}
+end
+
+local function patronFolder(): Instance?
+	local assets = game:GetService("ReplicatedStorage"):FindFirstChild("Assets")
+	return assets and assets:FindFirstChild("Patron")
+end
+
+-- Clone une pièce du patron et la soude à `part0` dans le repère `frame` (espace de part0).
+-- `stretch` étire la pièce le long de son axe Y (longueur de l'avant-bras).
+local function weldPiece(template: Instance?, part0: BasePart, frame: CFrame, stretch: number): MeshPart?
+	if not (template and template:IsA("MeshPart")) then
+		return nil
+	end
+	local offset = template:GetAttribute("OffsetArticulation")
+	if typeof(offset) ~= "CFrame" then
+		return nil
+	end
+	local p = template:Clone() :: MeshPart
+	p.Anchored = false
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Massless = true
+	p.LocalTransparencyModifier = 1
+	local c0 = offset :: CFrame
+	if stretch ~= 1 then
+		local pos = c0.Position
+		c0 = CFrame.new(pos.X, pos.Y * stretch, pos.Z) * c0.Rotation
+		-- L'axe de longueur du maillage (Y du repère de conception) exprimé dans l'espace du MeshPart.
+		local axis = c0.Rotation:VectorToObjectSpace(Vector3.yAxis)
+		local function snap(v: number): number
+			local m = math.abs(v)
+			return if m < 1e-3 then 0 else m
+		end
+		local a = Vector3.new(snap(axis.X), snap(axis.Y), snap(axis.Z))
+		local s = Vector3.one + a * (stretch - 1)
+		p.Size = p.Size * s
+	end
+	p.CFrame = part0.CFrame * frame * c0
+	local weld = Instance.new("Weld")
+	weld.Name = "EpiPatronSoudure"
+	weld.Part0 = part0
+	weld.Part1 = p
+	weld.C0 = frame * c0
+	weld.C1 = CFrame.identity
+	weld.Parent = p
+	p.Parent = Util.visualsFolder()
+	return p
+end
+
+-- Habille un bras avec les maillages du patron. Renvoie false (rien de créé) si un élément manque.
+local function buildPatronArm(char: Model, arm: ArmState): boolean
+	local folder = patronFolder()
+	local pieces = PATRON_PIECES[arm.side]
+	local lower = char:FindFirstChild(arm.side .. "LowerArm")
+	local hand = char:FindFirstChild(arm.side .. "Hand")
+	if not (folder and lower and lower:IsA("BasePart") and hand and hand:IsA("BasePart")) then
+		return false
+	end
+	local elbowAtt = lower:FindFirstChild(arm.side .. "ElbowRigAttachment")
+	local wristLowerAtt = lower:FindFirstChild(arm.side .. "WristRigAttachment")
+	local wristHandAtt = hand:FindFirstChild(arm.side .. "WristRigAttachment")
+	if not (elbowAtt and elbowAtt:IsA("Attachment") and wristLowerAtt and wristLowerAtt:IsA("Attachment")
+		and wristHandAtt and wristHandAtt:IsA("Attachment")) then
+		return false
+	end
+	-- Repère de l'avant-bras : origine au coude, Y du poignet vers le coude.
+	local e = elbowAtt.CFrame
+	local toElbow = e.Position - wristLowerAtt.Position
+	local length = toElbow.Magnitude
+	if length < 0.2 then
+		return false
+	end
+	local yAxis = toElbow.Unit
+	local xAxis = orth(e.RightVector, yAxis, Vector3.xAxis)
+	local forearmFrame = CFrame.fromMatrix(e.Position, xAxis, yAxis, xAxis:Cross(yAxis))
+
+	local created: { MeshPart } = {}
+	local ok = true
+	local h = weldPiece(folder:FindFirstChild(pieces.hand), hand, wristHandAtt.CFrame, 1)
+	if h then
+		table.insert(created, h)
+	else
+		ok = false
+	end
+	for _, name in pieces.forearm do
+		local template = folder:FindFirstChild(name)
+		local modelLength = template and template:GetAttribute("LongueurModele")
+		local k = if typeof(modelLength) == "number" and modelLength > 0 then length / modelLength else 1
+		local p = weldPiece(template, lower, forearmFrame, k)
+		if p then
+			table.insert(created, p)
+		else
+			ok = false
+		end
+	end
+	if not ok then
+		for _, p in created do
+			p:Destroy()
+		end
+		return false
+	end
+	arm.hidden = arm.parts
+	arm.parts = {}
+	for _, p in created do
+		table.insert(arm.parts, p)
+		table.insert(sleeves, p)
+	end
+	return true
 end
 
 function Arms.attach(char: Model)
@@ -518,7 +661,16 @@ function Arms.attach(char: Model)
 		local arm = setupArm(char, side)
 		if arm then
 			arms[side] = arm
-			-- Avant-bras et mains affinés LOCALEMENT (taille du maillage seulement, articulations
+			if usePatronMeshes then
+				local okMesh, built = pcall(buildPatronArm, char, arm)
+				if not okMesh then
+					Util.debugWarn("mains du patron", built)
+				end
+				if okMesh and built then
+					continue
+				end
+			end
+			-- Repli : avant-bras et mains affinés LOCALEMENT (taille du maillage seulement, articulations
 			-- inchangées, non répliqué) pour qu'ils masquent moins la vue ; remis au démontage.
 			for _, p in arm.parts do
 				local orig = p.Size
@@ -599,6 +751,11 @@ end
 function Arms.setSleeves(color: Color3?, cuff: Color3?)
 	sleeveColor = color
 	cuffColor = cuff
+end
+
+-- Avant-bras / mains du patron en maillages (true par défaut). Appliqué au prochain personnage.
+function Arms.setPatronMeshes(on: boolean)
+	usePatronMeshes = on
 end
 
 function Arms.isR15(): boolean

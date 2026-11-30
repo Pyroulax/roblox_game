@@ -5,6 +5,8 @@
 -- « Prix » (SetPrice) et « Comptes » (aujourd'hui, mois en cours, factures dues).
 -- La tablette n'affiche que l'état reçu du serveur et envoie des demandes ; le serveur valide.
 
+local ContextActionService = game:GetService("ContextActionService")
+local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
@@ -1414,6 +1416,11 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 			pages[tabId].Visible = active
 		end
 		refreshCurrent()
+		-- Sélection manette restée dans une page masquée : on la ramène sur l'onglet actif.
+		local sel = GuiService.SelectedObject
+		if sel and sel:IsDescendantOf(pagesHost) and not Theme.isFocusable(sel) then
+			Theme.focus(tabButtons[id])
+		end
 	end
 
 	for i, tab in TABS do
@@ -1430,12 +1437,58 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		end)
 	end
 
+	-- Manette : LB / RB = onglet précédent / suivant, B = fermer (le sous-panneau ouvert d'abord).
+	-- Actif seulement tant que la tablette est ouverte.
+	local ACTION_TABS = "EpiTabletTabs"
+	local ACTION_BACK = "EpiTabletBack"
+	local close: () -> ()
+
+	local function stepTab(direction: number)
+		local index = 1
+		for i, tab in TABS do
+			if tab.id == currentTab then
+				index = i
+			end
+		end
+		local nextIndex = ((index - 1 + direction) % #TABS) + 1
+		local id = TABS[nextIndex].id
+		selectTab(id)
+		Theme.focus(tabButtons[id])
+	end
+
+	local function bindNavigation()
+		ContextActionService:BindActionAtPriority(ACTION_TABS, function(_: string, inputState: Enum.UserInputState, input: InputObject)
+			if inputState == Enum.UserInputState.Begin then
+				stepTab(if input.KeyCode == Enum.KeyCode.ButtonL1 then -1 else 1)
+			end
+			return Enum.ContextActionResult.Sink
+		end, false, Enum.ContextActionPriority.High.Value, Enum.KeyCode.ButtonL1, Enum.KeyCode.ButtonR1)
+		ContextActionService:BindActionAtPriority(ACTION_BACK, function(_: string, inputState: Enum.UserInputState, _: InputObject)
+			if inputState == Enum.UserInputState.Begin then
+				if chooser.Visible then
+					closeChooser()
+					Theme.focus(tabButtons[currentTab])
+				elseif cateringTab.overlayOpen() then
+					cateringTab.onHide()
+					Theme.focus(tabButtons[currentTab])
+				else
+					close()
+				end
+			end
+			return Enum.ContextActionResult.Sink
+		end, false, Enum.ContextActionPriority.High.Value, Enum.KeyCode.ButtonB)
+	end
+
 	local function open()
 		gui.Enabled = true
 		selectTab(currentTab)
+		bindNavigation()
 		Theme.focus(tabButtons[currentTab])
 	end
-	local function close()
+	close = function()
+		ContextActionService:UnbindAction(ACTION_TABS)
+		ContextActionService:UnbindAction(ACTION_BACK)
+		Theme.unfocus(gui)
 		gui.Enabled = false
 	end
 

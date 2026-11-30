@@ -162,30 +162,75 @@ player.CharacterAdded:Connect(function()
 end)
 
 -- Le panneau de commande et les toasts se placent sous la colonne du HUD (dont la hauteur varie).
+-- Écran étroit (téléphone en portrait) : le panneau de commande et la colonne d'actions se partagent
+-- la largeur, donc le panneau s'arrête au-dessus de la colonne (sa liste de lignes défile).
 local function placeUnderHud()
 	local y = hud.topColumn.AbsoluteSize.Y + 16
 	orderPanel.setTopOffset(y)
 	toasts.setTopOffset(y)
+	local width = hudGui.AbsoluteSize.X
+	local reserve = 0
+	if width > 0 and width < 600 then
+		local actionsTop = hud.actions.AbsolutePosition.Y - hudGui.AbsolutePosition.Y
+		reserve = math.max(hudGui.AbsoluteSize.Y - actionsTop + 8, 0)
+	end
+	orderPanel.setBottomReserve(reserve)
 end
 hud.topColumn:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeUnderHud)
+hud.actions:GetPropertyChangedSignal("AbsolutePosition"):Connect(placeUnderHud)
+hudGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeUnderHud)
 placeUnderHud()
 
--- Raccourci Tablette : T au clavier, Y à la manette.
-ContextActionService:BindAction("EpiToggleTablet", function(_: string, inputState: Enum.UserInputState, _: InputObject)
-	if inputState == Enum.UserInputState.Begin and not menu.isOpen() then
-		tablet.toggle()
-		return Enum.ContextActionResult.Sink
+-- Invites E affichées (ProximityPrompt) : à la manette, X et Y servent aussi à les déclencher.
+-- Nos raccourcis manette laissent la priorité à une invite visible qui utilise la même touche.
+local ProximityPromptService = game:GetService("ProximityPromptService")
+local shownPrompts: { [ProximityPrompt]: boolean } = {}
+ProximityPromptService.PromptShown:Connect(function(prompt: ProximityPrompt)
+	shownPrompts[prompt] = true
+end)
+ProximityPromptService.PromptHidden:Connect(function(prompt: ProximityPrompt)
+	shownPrompts[prompt] = nil
+end)
+local function promptUsesKey(key: Enum.KeyCode): boolean
+	for prompt in shownPrompts do
+		if not prompt.Parent or not prompt.Enabled then
+			shownPrompts[prompt] = nil
+		elseif prompt.GamepadKeyCode == key then
+			return true
+		end
 	end
-	return Enum.ContextActionResult.Pass
+	return false
+end
+
+-- Une vraie fenêtre est ouverte (tablette, rapport, mini-jeu, menu) ; la souris libérée par M n'en est pas une.
+local function windowOpen(): boolean
+	return menu.isOpen() or tablet.isOpen() or reports.isOpen() or miniGames.isOpen()
+end
+
+-- Raccourci Tablette : T au clavier, Y à la manette (sauf si une invite Y est affichée, ex. le tonneau).
+ContextActionService:BindAction("EpiToggleTablet", function(_: string, inputState: Enum.UserInputState, input: InputObject)
+	if inputState ~= Enum.UserInputState.Begin or menu.isOpen() then
+		return Enum.ContextActionResult.Pass
+	end
+	if input.KeyCode == Enum.KeyCode.ButtonY and not tablet.isOpen() and promptUsesKey(Enum.KeyCode.ButtonY) then
+		return Enum.ContextActionResult.Pass
+	end
+	if not tablet.isOpen() and (reports.isOpen() or miniGames.isOpen()) then
+		return Enum.ContextActionResult.Pass
+	end
+	tablet.toggle()
+	return Enum.ContextActionResult.Sink
 end, false, Enum.KeyCode.T, Enum.KeyCode.ButtonY)
 
 -- Première personne : la souris est verrouillée, donc les boutons du HUD ont aussi des touches.
--- O = ouvrir la boutique (ou rouvrir après la pause de midi), N = journée suivante, B = voir le bilan ; X à la manette = action principale.
+-- Clavier : O = ouvrir (ou rouvrir après la pause de midi), N = journée suivante, B = voir le bilan.
+-- Manette : X = action principale (ouvrir / rouvrir / journée suivante), croix ↓ = voir le bilan.
+-- Tactile : boutons de la barre d'actions du HUD (en bas à droite).
 local function phase(): string
 	return if type(state) == "table" and type(state.phase) == "string" then state.phase else ""
 end
 local function mainAction(): boolean
-	if cursor.anyOpen() then
+	if windowOpen() then
 		return false -- une fenêtre est ouverte : elle gère ses propres touches
 	end
 	local p = phase()
@@ -211,18 +256,19 @@ ContextActionService:BindAction("EpiHudNext", function(_: string, inputState: En
 	return Enum.ContextActionResult.Pass
 end, false, Enum.KeyCode.N)
 ContextActionService:BindAction("EpiHudMain", function(_: string, inputState: Enum.UserInputState, _: InputObject)
-	if inputState == Enum.UserInputState.Begin and mainAction() then
+	-- Une invite E affichée près d'un poste ou d'un client garde la touche X.
+	if inputState == Enum.UserInputState.Begin and not promptUsesKey(Enum.KeyCode.ButtonX) and mainAction() then
 		return Enum.ContextActionResult.Sink
 	end
 	return Enum.ContextActionResult.Pass
 end, false, Enum.KeyCode.ButtonX)
 ContextActionService:BindAction("EpiHudReport", function(_: string, inputState: Enum.UserInputState, _: InputObject)
-	if inputState == Enum.UserInputState.Begin and phase() == "Bilan" and not cursor.anyOpen() then
+	if inputState == Enum.UserInputState.Begin and phase() == "Bilan" and not windowOpen() then
 		reports.openDay()
 		return Enum.ContextActionResult.Sink
 	end
 	return Enum.ContextActionResult.Pass
-end, false, Enum.KeyCode.B)
+end, false, Enum.KeyCode.B, Enum.KeyCode.DPadDown)
 
 -- Libérer la souris : M bascule, Alt gauche maintenu libère temporairement (pour cliquer sur le HUD).
 local mouseToggled = false
@@ -290,6 +336,16 @@ Net.Event("OrderUpdated").OnClientEvent:Connect(function(order: any)
 end)
 Net.Event("MiniGameStart").OnClientEvent:Connect(function(payload: any)
 	miniGames.start(payload)
+end)
+
+-- Pendant une action (mini-jeu ou choix en vitrine), les invites E des autres postes sont masquées :
+-- on ne peut pas commencer une autre tâche avant d'avoir fini ou annulé (le serveur le refuse aussi).
+game:GetService("RunService").Heartbeat:Connect(function()
+	-- « picking » change à plusieurs endroits : contrôle léger à chaque image.
+	local want = not (picking or (miniGameCard ~= nil and (miniGameCard :: GuiObject).Visible))
+	if ProximityPromptService.Enabled ~= want then
+		ProximityPromptService.Enabled = want
+	end
 end)
 Net.Event("Notify").OnClientEvent:Connect(function(text: any, kind: any)
 	if type(text) == "string" then

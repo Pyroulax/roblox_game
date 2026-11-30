@@ -1,0 +1,11 @@
+{
+  "_doc": "Repères pour l'intégration Roblox (studs, espace Roblox X droite / Y haut / Z arrière). offset = centre de la boîte englobante du MeshPart importé, exprimé depuis le point d'articulation, dans le repère de pose de repos R15 (bras pendant, doigts vers -Y, paume droite vers -X, paume gauche vers +X, pouce vers -Z/avant). Taille = MeshPart.Size attendue à l'import.",
+  "_import": "Asset Roblox 87388090509136. A l import, le repere local des MeshParts est tourne de 180 degres autour de Y par rapport au repere de conception : OffsetArticulation (attribut des MeshParts de ReplicatedStorage.Assets.Patron) = CFrame.new(offset) * CFrame.Angles(0, math.pi, 0). Verifie par raycast (pouce vers -Z, doigts replies vers -X pour la main droite).",
+  "Main_Droite":      { "joint": "RightWristRigAttachment (dans RightHand)",    "size": [0.199, 0.494, 0.312], "offset": [-0.054, -0.247, -0.024] },
+  "Main_Gauche":      { "joint": "LeftWristRigAttachment (dans LeftHand)",      "size": [0.199, 0.494, 0.312], "offset": [ 0.054, -0.247, -0.024] },
+  "AvantBras_Droit":  { "joint": "RightElbowRigAttachment (dans RightLowerArm)", "size": [0.220, 1.000, 0.236], "offset": [0, -0.500, 0], "lengthAxis": "Y, longueur coude-poignet modélisée = 1.0 (mettre Size.Y à la distance réelle)" },
+  "AvantBras_Gauche": { "joint": "LeftElbowRigAttachment (dans LeftLowerArm)",   "size": [0.220, 1.000, 0.236], "offset": [0, -0.500, 0], "lengthAxis": "Y, idem" },
+  "Manche_Droite":    { "joint": "RightElbowRigAttachment (dans RightLowerArm)", "size": [0.316, 0.510, 0.328], "offset": [0, -0.195, 0], "note": "couvre de +0.06 au-dessus du coude à -0.45 ; mettre à l'échelle Y avec l'avant-bras" },
+  "Manche_Gauche":    { "joint": "LeftElbowRigAttachment (dans LeftLowerArm)",   "size": [0.316, 0.510, 0.328], "offset": [0, -0.195, 0] },
+  "Tablier":          { "joint": "WaistRigAttachment / centre du torse à la taille", "size": [2.061, 2.697, 1.220], "offset": [0, -0.002, -0.090], "note": "devant vers -Z ; bavette jusqu'à +1.05, jupe jusqu'à -1.35, cordon elliptique 2.04 x 1.10 ; ajustement à faire en Studio sur le vrai torse" }
+}

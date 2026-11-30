@@ -27,6 +27,7 @@ local PaperworkService = require(Services.PaperworkService)
 local CateringService = require(Services.CateringService)
 local InspectionService = require(Services.InspectionService)
 local EmployeeService = require(Services.EmployeeService)
+local LightingService = require(Services.LightingService) -- Lot C : ambiance horaire
 
 DataService.Init()
 ShopState.Init()
@@ -41,6 +42,7 @@ PaperworkService.Init()
 CateringService.Init()
 InspectionService.Init()
 EmployeeService.Init()
+LightingService.Init()
 
 -- Le changement de propriétaire (ou un Restart) vide la boutique.
 ShopState.OwnerChanged:Connect(function()

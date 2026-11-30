@@ -390,6 +390,10 @@ function TabCatering.new(page: Frame, kit: any): Tab
 	return {
 		refresh = refresh,
 		onHide = closePicker,
+		-- Vrai si le choix d'employé est ouvert (B à la manette le ferme avant la tablette).
+		overlayOpen = function(): boolean
+			return picker.Visible
+		end,
 	}
 end
 

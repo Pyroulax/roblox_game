@@ -219,11 +219,85 @@ function Theme.onClick(btn: GuiButton, fn: () -> ()): RBXScriptConnection
 	end)
 end
 
--- Donne le focus manette à un bouton (navigation au gamepad).
-function Theme.focus(obj: GuiObject?)
-	if obj and UserInputService.GamepadEnabled then
-		GuiService.SelectedObject = obj
+-- Vrai si l'objet peut recevoir la sélection manette : sélectionnable, visible (lui et ses parents),
+-- dans un ScreenGui activé sous PlayerGui, et déjà mis en page (taille non nulle).
+-- Sélectionner un objet qui ne remplit pas ces conditions produit l'avertissement
+-- « Setting GuiService.SelectedObject to invalid GuiObject ».
+function Theme.isFocusable(obj: GuiObject?): boolean
+	if not obj or not obj.Selectable or not obj.Visible then
+		return false
 	end
+	if obj.AbsoluteSize.X <= 0 or obj.AbsoluteSize.Y <= 0 then
+		return false
+	end
+	local cur: Instance? = obj.Parent
+	while cur do
+		if cur:IsA("GuiObject") and not cur.Visible then
+			return false
+		elseif cur:IsA("ScreenGui") then
+			if not cur.Enabled then
+				return false
+			end
+			return cur:FindFirstAncestorWhichIsA("PlayerGui") ~= nil
+		end
+		cur = cur.Parent
+	end
+	return false
+end
+
+-- Donne le focus manette à un bouton (navigation au gamepad). Sans manette : ne fait rien.
+-- Si l'objet n'est pas encore affiché (fenêtre qui vient de s'ouvrir), on réessaie quelques images.
+local focusVersion = 0
+function Theme.focus(obj: GuiObject?)
+	if not obj or not UserInputService.GamepadEnabled then
+		return
+	end
+	focusVersion += 1
+	local version = focusVersion
+	if Theme.isFocusable(obj) then
+		GuiService.SelectedObject = obj
+		return
+	end
+	task.spawn(function()
+		for _ = 1, 30 do
+			task.wait()
+			if version ~= focusVersion then
+				return -- un autre focus a été demandé entre-temps
+			end
+			if Theme.isFocusable(obj) then
+				GuiService.SelectedObject = obj
+				return
+			end
+		end
+	end)
+end
+
+-- Retire la sélection manette si elle est dans `root` (fenêtre qui se ferme).
+function Theme.unfocus(root: Instance)
+	focusVersion += 1
+	local sel = GuiService.SelectedObject
+	if sel and (sel == root or sel:IsDescendantOf(root)) then
+		GuiService.SelectedObject = nil
+	end
+end
+
+-- Dernier mode d'entrée : "gamepad", "touch" ou "keyboard" (clavier/souris).
+function Theme.inputMode(): string
+	local last = UserInputService:GetLastInputType()
+	if last.Name:find("Gamepad") then
+		return "gamepad"
+	elseif last == Enum.UserInputType.Touch then
+		return "touch"
+	elseif last == Enum.UserInputType.Keyboard or last.Name:find("Mouse") then
+		return "keyboard"
+	end
+	-- Rien encore : on devine d'après l'appareil.
+	if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
+		return "touch"
+	elseif UserInputService.GamepadEnabled and not UserInputService.KeyboardEnabled then
+		return "gamepad"
+	end
+	return "keyboard"
 end
 
 -- Couleur pour RichText : "#RRGGBB".

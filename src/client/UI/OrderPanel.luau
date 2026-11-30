@@ -17,6 +17,7 @@ local C = Theme.Colors
 export type OrderPanel = {
 	update: (order: any) -> (),
 	setTopOffset: (y: number) -> (),
+	setBottomReserve: (px: number) -> (),
 }
 
 local OrderPanel = {}
@@ -214,15 +215,55 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 	})
 	Theme.padding(hintLabel, 6, 8)
 
-	local lines: Frame = Theme.make("Frame", {
+	-- Lignes de la commande : liste défilante dont la hauteur suit le contenu, plafonnée pour que le
+	-- panneau tienne à l'écran (téléphone en paysage, 812×375).
+	local lines: ScrollingFrame = Theme.make("ScrollingFrame", {
 		Name = "Lines",
 		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = C.Inox,
 		LayoutOrder = 6,
 		Parent = root,
 	})
-	Theme.vlist(lines, 6)
+	local linesLayout = Theme.vlist(lines, 6)
+	local bottomReserve = 0 -- px gardés libres en bas de l'écran (colonne d'actions sur écran étroit)
+	local function fitLines()
+		local gui = root.Parent
+		if not gui or not gui:IsA("GuiBase2d") then
+			return
+		end
+		local content = linesLayout.AbsoluteContentSize.Y
+		local screenH = (gui :: GuiBase2d).AbsoluteSize.Y
+		local top = root.AbsolutePosition.Y - (gui :: GuiBase2d).AbsolutePosition.Y
+		local others = root.AbsoluteSize.Y - lines.AbsoluteSize.Y
+		local avail = screenH - bottomReserve - top - others - 8
+		local h = if screenH > 0 then math.clamp(content, 0, math.max(avail, 60)) else content
+		if math.abs(lines.Size.Y.Offset - h) > 0.5 then
+			lines.Size = UDim2.new(1, 0, 0, h)
+		end
+		-- Barre de défilement seulement si nécessaire (sinon le texte garde toute la largeur).
+		lines.ScrollBarThickness = if content > h + 0.5 then 4 else 0
+	end
+	local fitQueued = false
+	local function queueFitLines()
+		if fitQueued then
+			return
+		end
+		fitQueued = true
+		task.defer(function()
+			fitQueued = false
+			fitLines()
+		end)
+	end
+	linesLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(queueFitLines)
+	root:GetPropertyChangedSignal("AbsolutePosition"):Connect(queueFitLines)
+	root:GetPropertyChangedSignal("Parent"):Connect(queueFitLines)
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(queueFitLines)
 
 	local totalLabel = Theme.label({
 		Name = "Total",
@@ -402,6 +443,14 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 		update = update,
 		setTopOffset = function(y: number)
 			root.Position = UDim2.new(0, 12, 0, y)
+			queueFitLines()
+		end,
+		-- Hauteur à laisser libre en bas de l'écran (0 = aucune) : la liste des lignes défile au besoin.
+		setBottomReserve = function(px: number)
+			if math.abs(px - bottomReserve) > 0.5 then
+				bottomReserve = math.max(px, 0)
+				queueFitLines()
+			end
 		end,
 	}
 end

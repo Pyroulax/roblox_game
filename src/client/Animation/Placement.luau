@@ -39,6 +39,47 @@ local closeupActive = false
 local panAmount = 0 -- défilement horizontal du gros plan (-1..1)
 local closeupConn: RBXScriptConnection? = nil
 local previousCameraType: Enum.CameraType? = nil
+-- Défilement du gros plan selon l'appareil (Lot C) : souris aux bords (PC), glisser du doigt (tactile),
+-- stick droit (manette), et recentrage automatique sur l'article sélectionné à la croix / aux flèches.
+local panFocus: Vector3? = nil -- article sélectionné (manette/clavier) à garder à l'écran
+local stickPan = 0 -- stick droit, -1..1
+local panInputConns: { RBXScriptConnection } = {}
+local UserInputService = game:GetService("UserInputService")
+
+local function stopPanInput()
+	for _, c in panInputConns do
+		c:Disconnect()
+	end
+	table.clear(panInputConns)
+	stickPan = 0
+	panFocus = nil
+end
+
+local function startPanInput()
+	stopPanInput()
+	-- Tactile : glisser horizontalement fait défiler la vitrine (un simple toucher choisit l'article).
+	table.insert(panInputConns, UserInputService.InputChanged:Connect(function(input: InputObject, processed: boolean)
+		if input.UserInputType == Enum.UserInputType.Touch and not processed then
+			local c = workspace.CurrentCamera
+			local w = if c then c.ViewportSize.X else 0
+			if w > 0 then
+				panAmount = math.clamp(panAmount - input.Delta.X / w * 2.2, -1, 1)
+				panFocus = nil
+			end
+		elseif input.KeyCode == Enum.KeyCode.Thumbstick2 then
+			local x = input.Position.X
+			stickPan = if math.abs(x) > 0.25 then x else 0
+			if stickPan ~= 0 then
+				panFocus = nil
+			end
+		end
+	end))
+end
+
+-- Article à garder visible pendant le gros plan (nil = aucun). Appelé par l'interface (Picker).
+function Placement.setPanFocus(pos: Vector3?)
+	panFocus = pos
+end
 
 local function stationConfig(station: string?): { stand: Vector3, look: Vector3 }?
 	if not station then
@@ -244,6 +285,7 @@ function Placement.beginCloseup(station: string?)
 	end
 	closeupActive = true
 	panAmount = 0
+	startPanInput()
 	unbindCamera()
 	local from = cam.CFrame
 	cam.CameraType = Enum.CameraType.Scriptable
@@ -256,15 +298,34 @@ function Placement.beginCloseup(station: string?)
 		if c then
 			-- Souris à gauche/droite : la caméra glisse et pivote légèrement de ce côté,
 			-- pour atteindre les articles aux extrémités de la vitrine.
-			local mx = 0
 			local vs = c.ViewportSize
-			if vs.X > 0 then
-				mx = math.clamp(game:GetService("UserInputService"):GetMouseLocation().X / vs.X * 2 - 1, -1, 1)
+			local last = UserInputService:GetLastInputType()
+			local mouseMode = UserInputService.MouseEnabled
+				and last ~= Enum.UserInputType.Touch
+				and not last.Name:find("Gamepad")
+			local mx = 0
+			if mouseMode and vs.X > 0 then
+				mx = math.clamp(UserInputService:GetMouseLocation().X / vs.X * 2 - 1, -1, 1)
 			end
 			-- Défilement par les bords : souris dans les 20 % de gauche/droite = la vue glisse de ce côté
 			-- et RESTE décalée quand la souris revient vers l'article (pour pouvoir cliquer dessus).
 			if math.abs(mx) > 0.6 then
 				panAmount = math.clamp(panAmount + math.sign(mx) * dt * 1.4 * ((math.abs(mx) - 0.6) / 0.4), -1, 1)
+			end
+			-- Manette : stick droit.
+			if stickPan ~= 0 then
+				panAmount = math.clamp(panAmount + stickPan * dt * 1.4, -1, 1)
+			end
+			-- Article sélectionné à la croix / aux flèches : la vue glisse jusqu'à lui.
+			local focus = panFocus
+			if focus and vs.X > 0 then
+				local v = c:WorldToViewportPoint(focus)
+				local fx = v.X / vs.X
+				if v.Z > 0 and fx > 0.75 then
+					panAmount = math.clamp(panAmount + dt * 1.6, -1, 1)
+				elseif v.Z > 0 and fx < 0.25 then
+					panAmount = math.clamp(panAmount - dt * 1.6, -1, 1)
+				end
 			end
 			local m = panAmount
 			-- glissement horizontal + rotation autour de la verticale du monde (pas de roulis quand on regarde vers le bas)
@@ -281,6 +342,7 @@ function Placement.endCloseup(lookAt: Vector3?)
 	if not closeupActive then
 		return
 	end
+	stopPanInput()
 	if closeupConn then
 		closeupConn:Disconnect()
 		closeupConn = nil
@@ -323,6 +385,7 @@ end
 
 -- Remise à zéro immédiate (commande annulée, mort, changement de phase).
 function Placement.reset()
+	stopPanInput()
 	if closeupConn then
 		closeupConn:Disconnect()
 		closeupConn = nil

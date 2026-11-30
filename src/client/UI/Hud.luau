@@ -84,6 +84,7 @@ export type Handlers = {
 export type Hud = {
 	update: (s: Theme.Snapshot) -> (),
 	topColumn: Frame,
+	actions: Frame, -- colonne de boutons en bas à droite (le panneau de commande s'arrête au-dessus sur écran étroit)
 }
 
 local Hud = {}
@@ -235,16 +236,20 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 
 	-- Bouton de saut tactile Roblox : 70 px (haut à 90 px du bas) sur petit écran, 120 px (haut à 210 px du bas)
 	-- quand le plus petit côté dépasse 500 px (tablettes). On reste toujours au-dessus, en portrait comme en paysage.
+	-- Téléphone (tactile, petit côté ≤ 500 px) : la colonne descend au plus près du bouton de saut (haut à 90 px)
+	-- pour laisser de la place aux pastilles en paysage (ex. 812×375).
 	local function placeActions()
 		local size = gui.AbsoluteSize
-		local bigTouch = UserInputService.TouchEnabled and math.min(size.X, size.Y) > 500
-		actions.Position = UDim2.new(1, -12, 1, if bigTouch then -224 else -140)
+		local touch = UserInputService.TouchEnabled
+		local bigTouch = touch and math.min(size.X, size.Y) > 500
+		actions.Position = UDim2.new(1, -12, 1, if bigTouch then -224 elseif touch then -100 else -140)
 	end
 	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeActions)
 	placeActions()
 
-	-- En première personne la souris est verrouillée : chaque bouton a aussi une touche (affichée au clavier).
-	local kb = UserInputService.KeyboardEnabled
+	-- Visibilité voulue des étiquettes d'information ; fitActions décide si elles tiennent à l'écran.
+	local wantMissions, wantCatering = false, false
+	local fitActions: () -> ()
 	-- Indicateur des missions de l'équipe, au-dessus des boutons (ne décale pas le panneau de commande).
 	local missionsLabel = Theme.label({
 		Name = "Missions",
@@ -270,24 +275,49 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 	cateringLabel.LayoutOrder = -1
 	cateringLabel.Parent = actions
 
-	local keyO = if kb then " (O)" else ""
-	local openBtn = Theme.button("Ouvrir la boutique" .. keyO, "primary", { Name = "OpenShop", LayoutOrder = 1, Visible = false, Parent = actions })
-	local nextBtn = Theme.button(if kb then "Journée suivante (N)" else "Journée suivante", "primary", { Name = "NextDay", LayoutOrder = 2, Visible = false, Parent = actions })
-	local reportBtn = Theme.button(if kb then "Voir le bilan (B)" else "Voir le bilan", "secondary", { Name = "DayReport", LayoutOrder = 3, Visible = false, Parent = actions })
-	local tabletBtn = Theme.button(if kb then "Tablette (T)" else "Tablette", "secondary", { Name = "Tablet", LayoutOrder = 4, Parent = actions })
-	if kb then
-		Theme.make("TextLabel", {
-			Name = "MouseHint",
-			LayoutOrder = 5,
-			Size = UDim2.new(1, 0, 0, 18),
-			BackgroundTransparency = 1,
-			Text = "M : libérer la souris",
-			TextColor3 = C.OffWhite,
-			TextStrokeTransparency = 0.4,
-			TextScaled = true,
-			Parent = actions,
-		})
+	-- Raccourcis affichés selon le dernier appareil utilisé (Lot C) :
+	-- clavier O / N / B / T, manette X / X / croix ↓ / Y, tactile : aucun (on touche le bouton).
+	local KEYS: { [string]: { open: string, next: string, report: string, tablet: string } } = {
+		keyboard = { open = " (O)", next = " (N)", report = " (B)", tablet = " (T)" },
+		gamepad = { open = " (X)", next = " (X)", report = " (↓)", tablet = " (Y)" },
+		touch = { open = "", next = "", report = "", tablet = "" },
+	}
+	local keys = KEYS[Theme.inputMode()] or KEYS.keyboard
+	local keyO = keys.open
+	local openBase = "Ouvrir la boutique"
+	local openBtn = Theme.button(openBase .. keyO, "primary", { Name = "OpenShop", LayoutOrder = 1, Visible = false, Parent = actions })
+	local nextBtn = Theme.button("Journée suivante" .. keys.next, "primary", { Name = "NextDay", LayoutOrder = 2, Visible = false, Parent = actions })
+	local reportBtn = Theme.button("Voir le bilan" .. keys.report, "secondary", { Name = "DayReport", LayoutOrder = 3, Visible = false, Parent = actions })
+	local tabletBtn = Theme.button("Tablette" .. keys.tablet, "secondary", { Name = "Tablet", LayoutOrder = 4, Parent = actions })
+	local mouseHint: TextLabel = Theme.make("TextLabel", {
+		Name = "MouseHint",
+		LayoutOrder = 5,
+		Size = UDim2.new(1, 0, 0, 18),
+		BackgroundTransparency = 1,
+		Text = "M : libérer la souris",
+		TextColor3 = C.OffWhite,
+		TextStrokeTransparency = 0.4,
+		TextScaled = true,
+		Visible = Theme.inputMode() == "keyboard",
+		Parent = actions,
+	})
+	local function refreshKeys()
+		keys = KEYS[Theme.inputMode()] or KEYS.keyboard
+		keyO = keys.open
+		openBtn.Text = openBase .. keyO
+		nextBtn.Text = "Journée suivante" .. keys.next
+		reportBtn.Text = "Voir le bilan" .. keys.report
+		tabletBtn.Text = "Tablette" .. keys.tablet
+		mouseHint.Visible = Theme.inputMode() == "keyboard"
 	end
+	local lastMode = Theme.inputMode()
+	UserInputService.LastInputTypeChanged:Connect(function()
+		local mode = Theme.inputMode()
+		if mode ~= lastMode then
+			lastMode = mode
+			refreshKeys()
+		end
+	end)
 
 	Theme.onClick(openBtn, function()
 		ctx.request("StartDay")
@@ -303,6 +333,89 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 	end)
 
 	local lastRep = -1
+
+	-- ---- Adaptation aux petits écrans (Lot C) ----
+	-- Écran bas (< 500 px, téléphone en paysage) : pastilles et boutons plus compacts.
+	local function applyCompact()
+		local compact = gui.AbsoluteSize.Y > 0 and (gui.AbsoluteSize.Y < 500 or gui.AbsoluteSize.X < 500)
+		for _, c in chipsRow:GetChildren() do
+			if c:IsA("Frame") then
+				c.Size = UDim2.fromOffset(0, if compact then 32 else 40)
+				local v = c:FindFirstChild("Value")
+				if v and v:IsA("TextLabel") then
+					v.TextSize = if c.Name == "Clock" then (if compact then 17 else 20) else (if compact then 15 else 17)
+				end
+			end
+		end
+		scheduleLabel.TextSize = if compact then 13 else 15
+		scheduleLabel.Size = UDim2.new(0, 0, 0, if compact then 20 else 24)
+		for _, b in { openBtn, nextBtn, reportBtn, tabletBtn } do
+			b.Size = UDim2.new(1, 0, 0, if compact then 44 else 48)
+			b.TextSize = if compact then 15 else 17
+		end
+	end
+
+	-- Étiquettes d'information (traiteur, missions) au-dessus des boutons : affichées seulement si elles
+	-- tiennent entre la colonne du haut et les boutons ; sinon masquées (l'info reste dans la tablette).
+	local function estimateHeight(lbl: TextLabel): number
+		local h = lbl.AbsoluteSize.Y
+		if h > 0 then
+			return h
+		end
+		local _, lines = lbl.Text:gsub("\n", "")
+		return (lines + 1) * (lbl.TextSize + 3) + 12
+	end
+	fitActions = function()
+		local gh = gui.AbsoluteSize.Y
+		if gh <= 0 then
+			missionsLabel.Visible = wantMissions
+			cateringLabel.Visible = wantCatering
+			return
+		end
+		local gap = 8
+		local bottom = gh + actions.Position.Y.Offset -- haut du bas de la colonne (offset négatif)
+		local topLimit = (topColumn.AbsolutePosition.Y - gui.AbsolutePosition.Y) + topColumn.AbsoluteSize.Y + 8
+		local avail = bottom - topLimit
+		local used, count = 0, 0
+		for _, c in actions:GetChildren() do
+			if c:IsA("GuiObject") and c ~= missionsLabel and c ~= cateringLabel and c.Visible then
+				used += c.AbsoluteSize.Y
+				count += 1
+			end
+		end
+		used += math.max(count - 1, 0) * gap
+		for _, pair in { { cateringLabel, wantCatering }, { missionsLabel, wantMissions } } do
+			local lbl, want = pair[1] :: TextLabel, pair[2] :: boolean
+			if want then
+				local h = estimateHeight(lbl)
+				if used + gap + h <= avail then
+					lbl.Visible = true
+					used += gap + h
+				else
+					lbl.Visible = false
+				end
+			else
+				lbl.Visible = false
+			end
+		end
+	end
+	local fitQueued = false
+	local function queueFit()
+		if fitQueued then
+			return
+		end
+		fitQueued = true
+		task.defer(function()
+			fitQueued = false
+			fitActions()
+		end)
+	end
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		applyCompact()
+		queueFit()
+	end)
+	topColumn:GetPropertyChangedSignal("AbsoluteSize"):Connect(queueFit)
+	applyCompact()
 
 	local function update(s: Theme.Snapshot)
 		local day = Theme.num(s.day, 1)
@@ -325,11 +438,10 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 			scheduleLabel.Text = if ranges == "" then "Fermé aujourd'hui" else "Horaires : " .. ranges
 		end
 		local reopen = if type(s.nextOpenMinute) == "number" then Theme.hourText(s.nextOpenMinute) else nil
-		if phase == "Pause" then
-			openBtn.Text = (if reopen then "Rouvrir à " .. reopen else "Rouvrir la boutique") .. keyO
-		else
-			openBtn.Text = "Ouvrir la boutique" .. keyO
-		end
+		openBase = if phase == "Pause"
+			then (if reopen then "Rouvrir à " .. reopen else "Rouvrir la boutique")
+			else "Ouvrir la boutique"
+		openBtn.Text = openBase .. keyO
 
 		clockLabel.Text = Format.Clock(Theme.num(s.clock, 480))
 
@@ -366,7 +478,7 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 				end
 			end
 		end
-		missionsLabel.Visible = #lines > 0
+		wantMissions = #lines > 0
 		missionsLabel.Text = table.concat(lines, "\n")
 
 		-- Propreté
@@ -430,17 +542,19 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 		if offers > 0 then
 			table.insert(parts, string.format('<font color="%s">%d offre%s traiteur à étudier (tablette)</font>', Theme.hex(C.Warning), offers, if offers > 1 then "s" else ""))
 		end
-		cateringLabel.Visible = #parts > 0
+		wantCatering = #parts > 0
 		cateringLabel.Text = table.concat(parts, "\n")
 
 		openBtn.Visible = phase == "Preparation" or phase == "Pause"
 		nextBtn.Visible = phase == "Bilan"
 		reportBtn.Visible = phase == "Bilan"
+		fitActions()
 	end
 
 	return {
 		update = update,
 		topColumn = topColumn,
+		actions = actions,
 	}
 end
 

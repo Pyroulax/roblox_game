@@ -97,6 +97,24 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 	})
 	Theme.make("UISizeConstraint", { MaxSize = Vector2.new(520, math.huge), Parent = card })
 	Theme.corner(card, 14)
+
+	-- Écran de blocage (tactile) : pendant découpe, pesée, emballage et paiement, les gestes hors de la
+	-- carte ne doivent pas faire tourner la caméra ni bouger le joystick. Un bouton transparent plein
+	-- écran, sous la carte, absorbe ces touchers. Pas pendant le choix en vitrine (le toucher choisit
+	-- l'article et le glissement fait défiler la vue).
+	local blocker: TextButton = Theme.make("TextButton", {
+		Name = "TouchBlocker",
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Selectable = false,
+		Position = UDim2.fromOffset(-400, -400),
+		Size = UDim2.new(1, 800, 1, 800),
+		ZIndex = 0,
+		Visible = false,
+		Parent = gui,
+	})
+	card.ZIndex = 1
 	Theme.stroke(card, C.Inox, 2, 0.3)
 	Theme.padding(card, 12)
 	Theme.vlist(card, 8)
@@ -192,6 +210,7 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 		unbind()
 		session = nil
 		card.Visible = false
+		blocker.Visible = false
 		if stageContent then
 			stageContent:Destroy()
 			stageContent = nil
@@ -249,9 +268,20 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 		end
 	end
 
+	local stickArmed = true -- stick gauche : un cran par poussée (il faut revenir au centre entre deux)
 	local function onCycleAction(_: string, state: Enum.UserInputState, input: InputObject): Enum.ContextActionResult
+		local k = input.KeyCode
+		if k == Enum.KeyCode.Thumbstick1 then
+			local x = input.Position.X
+			if math.abs(x) < 0.3 then
+				stickArmed = true
+			elseif stickArmed and math.abs(x) > 0.6 then
+				stickArmed = false
+				picker.cycle(if x < 0 then -1 else 1)
+			end
+			return Enum.ContextActionResult.Sink
+		end
 		if state == Enum.UserInputState.Begin then
-			local k = input.KeyCode
 			local left = k == Enum.KeyCode.Left or k == Enum.KeyCode.DPadLeft or k == Enum.KeyCode.ButtonL1
 			picker.cycle(if left then -1 else 1)
 		end
@@ -627,9 +657,9 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			title.Text = "Choisis : " .. (if type(productName) == "string" then productName else "l'article demandé")
 			local last = UserInputService:GetLastInputType()
 			if last.Name:find("Gamepad") then
-				instruction.Text = "◀ ▶ pour parcourir la vitrine, A pour prendre l'article."
+				instruction.Text = "Croix ou stick gauche pour parcourir la vitrine, A pour prendre l'article (stick droit : faire défiler)."
 			elseif last == Enum.UserInputType.Touch then
-				instruction.Text = "Touche l'article dans la vitrine."
+				instruction.Text = "Touche l'article dans la vitrine (glisse le doigt pour faire défiler)."
 			else
 				instruction.Text = "Clique sur l'article dans la vitrine (ou ◀ ▶ puis Entrée)."
 			end
@@ -656,11 +686,17 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 				Enum.KeyCode.DPadLeft,
 				Enum.KeyCode.DPadRight,
 				Enum.KeyCode.ButtonL1,
-				Enum.KeyCode.ButtonR1
+				Enum.KeyCode.ButtonR1,
+				Enum.KeyCode.Thumbstick1
 			)
+			stickArmed = true
 		elseif kind == "wrap" then
 			title.Text = "Emballer" .. nameSuffix
-			instruction.Text = "Appuie sur les flèches dans l'ordre pour plier le papier (← ↑ → ↓ ou ZQSD)."
+			local mode = Theme.inputMode()
+			instruction.Text = if mode == "gamepad"
+				then "Appuie sur la croix directionnelle dans l'ordre des flèches pour plier le papier."
+				elseif mode == "touch" then "Touche les flèches dans l'ordre (case en surbrillance) pour plier le papier."
+				else "Appuie sur les flèches dans l'ordre pour plier le papier (← ↑ → ↓ ou ZQSD)."
 			stageContent = buildWrap(function(score: number)
 				if session == cur and not cur.finished then
 					finish(math.floor(score * 1000 + 0.5) / 1000)
@@ -690,6 +726,7 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 		end
 		cancelBtn.Text = "Annuler" .. cancelHint
 		card.Visible = true
+		blocker.Visible = kind ~= "pick"
 
 		ContextActionService:BindActionAtPriority(
 			ACTION_STOP,

@@ -211,9 +211,7 @@ function MainMenu.new(playerGui: Instance, options: Options): Menu
 				c.CameraSubject = hum
 			end
 		end
-		if GuiService.SelectedObject and GuiService.SelectedObject:IsDescendantOf(gui) then
-			GuiService.SelectedObject = nil
-		end
+		Theme.unfocus(gui)
 		local fade = TweenService:Create(shade, TweenInfo.new(0.35), { BackgroundTransparency = 1 })
 		fade:Play()
 		panel.Visible = false
@@ -246,9 +244,27 @@ function MainMenu.new(playerGui: Instance, options: Options): Menu
 		end
 		return Enum.ContextActionResult.Pass
 	end, false, Enum.ContextActionPriority.High.Value, Enum.KeyCode.Return, Enum.KeyCode.ButtonA)
-	task.defer(function()
-		if open then
-			GuiService.SelectedObject = playBtn
+	-- Focus manette sur « Jouer » : seulement avec une manette, et une fois le bouton affiché
+	-- (le faire tout de suite, sans manette, provoquait « Setting GuiService.SelectedObject to invalid GuiObject »).
+	Theme.focus(playBtn)
+	local UserInputService = game:GetService("UserInputService")
+	local playKey = ""
+	local playWord = "Jouer"
+	local function refreshPlayText()
+		local mode = Theme.inputMode()
+		playKey = if mode == "gamepad" then " (A)" elseif mode == "touch" then "" else " (Entrée)"
+		playBtn.Text = playWord .. playKey
+	end
+	refreshPlayText()
+	local inputConn: RBXScriptConnection
+	inputConn = UserInputService.LastInputTypeChanged:Connect(function()
+		if not open then
+			inputConn:Disconnect()
+			return
+		end
+		refreshPlayText()
+		if Theme.inputMode() == "gamepad" and GuiService.SelectedObject == nil then
+			Theme.focus(playBtn)
 		end
 	end)
 
@@ -260,9 +276,9 @@ function MainMenu.new(playerGui: Instance, options: Options): Menu
 		local weekday = if type(s.weekdayName) == "string" then s.weekdayName .. " · " else ""
 		local money = Format.Money(Theme.num(s.money, 0))
 		info.Text = string.format("%sJour %d · %s · Réputation %d", weekday, day, money, math.floor(Theme.num(s.reputation, 0) + 0.5))
-		playBtn.Text = if day > 1 then "Reprendre (Entrée)" else "Jouer (Entrée)"
+		playWord = if day > 1 then "Reprendre" else "Jouer"
+		refreshPlayText()
 	end
-	playBtn.Text = "Jouer (Entrée)"
 
 	return {
 		gui = gui,

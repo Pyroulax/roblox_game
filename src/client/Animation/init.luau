@@ -350,6 +350,12 @@ function Animation.MiniGameClosed(kind: string?)
 	end
 end
 
+-- Choix en vitrine à la manette / au clavier : position de l'article sélectionné, que le gros plan
+-- fait défiler jusqu'à l'écran (nil = aucun). Appelée par l'interface (Picker).
+function Animation.PickFocus(pos: Vector3?)
+	Placement.setPanFocus(pos)
+end
+
 -- Progression du pliage pendant le mini-jeu « Emballer » (0..1), appelée par l'interface.
 function Animation.WrapFold(progress: number)
 	Wrap.fold(progress)
