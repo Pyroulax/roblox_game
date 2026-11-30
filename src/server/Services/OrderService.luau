@@ -287,6 +287,16 @@ local function nextLineToPick(order: Order, display: string?): (number?, Line?)
 	return nil, nil
 end
 
+-- Les produits pesés (charcuterie, fromage, pâtes, olives) doivent être emballés par le joueur
+-- (mini-jeu « wrap » à la planche) avant d'être posés. Les articles à l'unité sont posés tels quels.
+local function needsWrap(line: any): boolean
+	if line.wrapped then
+		return false
+	end
+	local p = Products.Get(line.productId)
+	return p ~= nil and table.find(p.steps, "weigh") ~= nil
+end
+
 local function hintFor(order: Order): string
 	local stage = stageOf(order)
 	if stage == "Lines" then
@@ -297,7 +307,7 @@ local function hintFor(order: Order): string
 				local st = STEP_STATION[step]
 				return (STATION_LABEL[st] or "?") .. " : " .. (STEP_VERB[step] or step) .. " " .. held.name
 			end
-			return "Planche : pose " .. held.name
+			return if needsWrap(held) then "Planche : emballe " .. held.name else "Planche : pose " .. held.name
 		end
 		local _, line = nextLineToPick(order, nil)
 		if line then
@@ -391,7 +401,7 @@ local function neededStations(order: Order): { [string]: string }
 				local st = STEP_STATION[step]
 				needed[st] = if step == "slice" then "Trancher" else "Peser"
 			else
-				needed.Preparation = "Poser"
+				needed.Preparation = if needsWrap(held) then "Emballer" else "Poser"
 			end
 		else
 			for _, line in order.lines do
@@ -719,7 +729,14 @@ local function onStationTriggered(player: Player, stationName: string)
 
 	if stationName == "Preparation" then
 		if stage == "Lines" and held and held.done then
-			deposit(player, order)
+			if needsWrap(held) then
+				local p = Products.Get(held.productId) :: Products.Product
+				startMiniGame(player, "Preparation", "wrap", order.holdingLine, {
+					productId = p.id, productName = p.name, unit = p.unit,
+				})
+			else
+				deposit(player, order)
+			end
 		elseif stage == "Fill" then
 			fillBag(player, order)
 		else
@@ -869,6 +886,22 @@ local function onMiniGameResult(player: Player, token: any, value: any)
 
 	if p.kind == "pick" then
 		onPickResult(player, order, p, value)
+		return
+	end
+
+	if p.kind == "wrap" then
+		local wi = p.lineIndex
+		local wl = wi and order.lines[wi]
+		if not wi or not wl or order.holdingLine ~= wi or not wl.done or wl.failed or not isFiniteNumber(value) then
+			return
+		end
+		local score = math.clamp(value, 0, 1);
+		(wl :: any).wrapped = true;
+		(wl :: any).wrapScore = score
+		local pct = math.floor(score * 100 + 0.5)
+		ShopState.Notify(player, "Emballé : " .. pct .. " %", if pct >= 70 then "success" else "info")
+		firePlayed(player, { action = "wrap", productId = wl.productId, accuracy = score, station = "Preparation", success = true })
+		deposit(player, order)
 		return
 	end
 

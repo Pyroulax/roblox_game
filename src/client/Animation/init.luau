@@ -34,6 +34,7 @@ local Deposit = require(script.Deposit)
 local Bag = require(script.Bag)
 local Pay = require(script.Pay)
 local Greet = require(script.Greet)
+local Wrap = require(script.Wrap)
 
 local Animation = {}
 
@@ -109,6 +110,8 @@ local function onMiniGameStart(payload: any)
 		Weigh.start(payload)
 	elseif kind == "pay" then
 		Pay.start(payload)
+	elseif kind == "wrap" then
+		Wrap.start(payload)
 	end
 end
 
@@ -124,6 +127,8 @@ local function onActionPlayed(payload: any)
 		Slice.result(payload)
 	elseif action == "weigh" then
 		Weigh.result(payload)
+	elseif action == "wrap" then
+		Wrap.result(payload)
 	elseif action == "deposit" then
 		if pid then
 			Deposit.play(pid)
@@ -332,6 +337,9 @@ function Animation.MiniGameClosed(kind: string?)
 	if kind == nil or kind == "pick" then
 		Pick.cancel()
 	end
+	if kind == nil or kind == "wrap" then
+		Wrap.cancel()
+	end
 	for _, slot in { "slice", "weigh", "pay" } do
 		if kind == nil or kind == slot then
 			local job = Util.get(slot)
@@ -340,6 +348,11 @@ function Animation.MiniGameClosed(kind: string?)
 			end
 		end
 	end
+end
+
+-- Progression du pliage pendant le mini-jeu « Emballer » (0..1), appelée par l'interface.
+function Animation.WrapFold(progress: number)
+	Wrap.fold(progress)
 end
 
 -- Balancement à la marche (caméra + mains), activé par défaut.

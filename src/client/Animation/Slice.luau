@@ -316,33 +316,17 @@ local function run(job: Job, productId: string)
 		return
 	end
 
-	-- 4b. Pliage de la feuille, les deux mains aux bords
-	local function sheetSide(side: Arms.Side): () -> CFrame
-		return function()
-			local sign = if side == "Right" then 1 else -1
-			local p = sheetSpot * CFrame.new(sign * SHEET_W * 0.42, 0.12, 0.05)
-			local cam = workspace.CurrentCamera
-			local from = if cam then cam.CFrame.Position else p.Position
-			return Arms.grip(p.Position, (p.Position - from).Unit, -Vector3.yAxis)
-		end
+	-- 4b. La feuille reste OUVERTE avec ses tranches : c'est le joueur qui emballera à la planche
+	-- (mini-jeu « Emballer »). Feuille + tranches deviennent un seul visuel tenu en main.
+	for _, s in sliceFolder:GetChildren() do
+		s.Parent = sheet.model
 	end
-	if Gestures.withinReach(sheetSpot.Position) then
-		Arms.setTarget("Left", "action", sheetSide("Left"))
-		Arms.setTarget("Right", "action", sheetSide("Right"))
-		if not job:wait(0.25) then
-			return
-		end
-	end
-	local stackHeight = 0.02 + #slices * 0.01
-	if not sheet.fold(job, stackHeight) then
+	job:remove(sheet.model)
+	local open = Util.wrap(sheet.model, "Paquet")
+	if not open then
 		return
 	end
-	sliceFolder:ClearAllChildren()
-	local packet = sheet.toPacket(job, productId)
-	if not packet then
-		return
-	end
-	local pk = packet :: Visual
+	local pk = open :: Visual
 	job:add(pk.model)
 	if not job:wait(0.12) then
 		return

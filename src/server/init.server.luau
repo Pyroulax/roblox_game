@@ -21,7 +21,6 @@ local OrderService = require(Services.OrderService)
 local TimeService = require(Services.TimeService)
 local DisplayService = require(Services.DisplayService)
 local BarrelService = require(Services.BarrelService)
-local ShopSignService = require(Services.ShopSignService)
 
 DataService.Init()
 ShopState.Init()
@@ -30,7 +29,6 @@ OrderService.Init()
 TimeService.Init()
 DisplayService.Init()
 BarrelService.Init()
-ShopSignService.Init()
 
 -- Le changement de propriétaire (ou un Restart) vide la boutique.
 ShopState.OwnerChanged:Connect(function()

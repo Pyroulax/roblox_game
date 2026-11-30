@@ -63,7 +63,7 @@ local function enterPause(endMinute: number, nextOpen: number)
 	startClosingTimer()
 	ShopState.SetPhase("Pause")
 	ShopState.Notify(nil, Format.Clock(endMinute) .. " : pause de midi. Sers les derniers clients, puis rouvre à "
-		.. Format.Clock(nextOpen) .. " avec la pancarte.", "info")
+		.. Format.Clock(nextOpen) .. " avec la touche O.", "info")
 end
 
 local function update(dt: number)

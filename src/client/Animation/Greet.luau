@@ -34,10 +34,10 @@ end
 
 local function makePencil(): Visual?
 	local model = Instance.new("Model")
-	local body = Util.part(Vector3.new(0.34, 0.035, 0.035), Color3.fromRGB(240, 196, 60), { Shape = Enum.PartType.Cylinder })
+	local body = Util.part(Vector3.new(0.5, 0.035, 0.035), Color3.fromRGB(240, 196, 60), { Shape = Enum.PartType.Cylinder })
 	body.Parent = model
 	local tip = Util.part(Vector3.new(0.04, 0.02, 0.02), Color3.fromRGB(40, 40, 40), { Shape = Enum.PartType.Cylinder })
-	tip.CFrame = CFrame.new(-0.18, 0, 0)
+	tip.CFrame = CFrame.new(-0.26, 0, 0)
 	tip.Parent = model
 	model.PrimaryPart = body
 	return Util.wrap(model, "Crayon")
@@ -89,18 +89,15 @@ local function run(job: Job)
 		Util.setCenter(cv, pencilCF())
 	end))
 	-- main gauche sous le carnet (paume vers le haut), pour ne pas cacher la page
-	-- main gauche : bas du carnet, côté gauche (ne passe plus devant la page)
-	Arms.setTarget("Left", "action", function()
-		local c = padCF()
-		local p = c * CFrame.new(-0.2, -0.05, 0.22)
-		return Arms.grip(p.Position, c.LookVector, -c.RightVector)
-	end)
+	-- pas de main gauche : les mains de l'avatar sont trop grosses et masquaient le carnet
+	Arms.setTarget("Left", "action", nil)
 	Arms.setTarget("Right", "action", function()
 		local c = pencilCF()
 		-- main tenue en bas à droite du crayon : l'avant-bras passe sous le carnet, la page reste visible
 		local cam = workspace.CurrentCamera
 		local r = if cam then cam.CFrame.RightVector else c.RightVector
-		return Arms.grip(c.Position + r * 0.3 + Vector3.new(0, -0.22, 0), -c.RightVector, -Gestures.camDir(Vector3.xAxis))
+		-- la main tient le bout du (long) crayon, en bas à droite, hors de la page
+		return Arms.grip(c.Position + r * 0.5 + Vector3.new(0, -0.38, 0), -c.RightVector, -Gestures.camDir(Vector3.xAxis))
 	end)
 	if not job:tween(0.3, function(a)
 		raise = Util.easeOutBack(a)

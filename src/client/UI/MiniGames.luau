@@ -208,6 +208,8 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 		elseif cur.kind == "pick" then
 			local p = Products.Get(tostring(value))
 			feedback.Text = "Article pris : " .. (if p then p.name else tostring(value))
+		elseif cur.kind == "wrap" then
+			feedback.Text = string.format("Emballé : %d %%", math.floor((value :: number) * 100 + 0.5))
 		else
 			feedback.Text = "Paiement envoyé"
 		end
@@ -437,6 +439,110 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 		end
 	end
 
+	-- EMBALLER : 4 flèches à presser dans l'ordre ; chaque bonne flèche plie un rabat du papier.
+	local ACTION_WRAP = "EpiMiniGameWrap"
+	local ARROWS = { Enum.KeyCode.Left, Enum.KeyCode.Up, Enum.KeyCode.Right, Enum.KeyCode.Down }
+	local ARROW_TEXT = { [Enum.KeyCode.Left] = "←", [Enum.KeyCode.Up] = "↑", [Enum.KeyCode.Right] = "→", [Enum.KeyCode.Down] = "↓" }
+	local WASD = { [Enum.KeyCode.A] = Enum.KeyCode.Left, [Enum.KeyCode.Q] = Enum.KeyCode.Left, [Enum.KeyCode.W] = Enum.KeyCode.Up,
+		[Enum.KeyCode.Z] = Enum.KeyCode.Up, [Enum.KeyCode.D] = Enum.KeyCode.Right, [Enum.KeyCode.S] = Enum.KeyCode.Down,
+		[Enum.KeyCode.DPadLeft] = Enum.KeyCode.Left, [Enum.KeyCode.DPadUp] = Enum.KeyCode.Up,
+		[Enum.KeyCode.DPadRight] = Enum.KeyCode.Right, [Enum.KeyCode.DPadDown] = Enum.KeyCode.Down }
+
+	local function animationModule(): any
+		local client = script.Parent and script.Parent.Parent
+		local anim = client and client:FindFirstChild("Animation")
+		if not anim then
+			return nil
+		end
+		local ok, mod = pcall(require, anim :: any)
+		return if ok then mod else nil
+	end
+
+	local function buildWrap(onDone: (number) -> ()): Instance
+		local row: Frame = Theme.make("Frame", {
+			Name = "Emballage",
+			Size = UDim2.new(1, 0, 0, 90),
+			BackgroundTransparency = 1,
+			Parent = stage,
+		})
+		local layout = Instance.new("UIListLayout")
+		layout.FillDirection = Enum.FillDirection.Horizontal
+		layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+		layout.VerticalAlignment = Enum.VerticalAlignment.Center
+		layout.Padding = UDim.new(0, 12)
+		layout.Parent = row
+		local seq: { Enum.KeyCode } = {}
+		local cells: { TextButton } = {}
+		for i = 1, 4 do
+			seq[i] = ARROWS[math.random(1, #ARROWS)]
+			local cell: TextButton = Theme.make("TextButton", {
+				Name = "Fleche" .. i,
+				Size = UDim2.fromOffset(70, 70),
+				BackgroundColor3 = C.Black,
+				Text = ARROW_TEXT[seq[i]],
+				TextColor3 = C.OffWhite,
+				TextScaled = true,
+				AutoButtonColor = false,
+				LayoutOrder = i,
+				Parent = row,
+			})
+			Theme.corner(cell, 10)
+			cells[i] = cell
+		end
+		local step, mistakes = 1, 0
+		local function refresh()
+			for i, cell in cells do
+				cell.BackgroundColor3 = if i < step then C.Anis elseif i == step then C.Inox else C.Black
+				cell.TextColor3 = if i == step then C.Black else C.OffWhite
+			end
+		end
+		refresh()
+		local function press(k: Enum.KeyCode)
+			if step > 4 then
+				return
+			end
+			if k == seq[step] then
+				step += 1
+				local anim = animationModule()
+				if anim and anim.WrapFold then
+					pcall(anim.WrapFold, (step - 1) / 4)
+				end
+				refresh()
+				if step > 4 then
+					onDone(math.max(0, 1 - mistakes * 0.25))
+				end
+			else
+				mistakes += 1
+				local cell = cells[step]
+				cell.BackgroundColor3 = C.Danger
+				task.delay(0.2, function()
+					if cell.Parent then
+						refresh()
+					end
+				end)
+			end
+		end
+		for i, cell in cells do
+			Theme.onClick(cell, function()
+				press(seq[i]) -- tactile : toucher la case en surbrillance
+			end)
+		end
+		local keys = { Enum.KeyCode.Left, Enum.KeyCode.Up, Enum.KeyCode.Right, Enum.KeyCode.Down }
+		for k in WASD do
+			table.insert(keys, k)
+		end
+		ContextActionService:BindActionAtPriority(ACTION_WRAP, function(_: string, state: Enum.UserInputState, input: InputObject)
+			if state == Enum.UserInputState.Begin then
+				press(WASD[input.KeyCode] or input.KeyCode)
+			end
+			return Enum.ContextActionResult.Sink
+		end, false, Enum.ContextActionPriority.High.Value, table.unpack(keys))
+		row.Destroying:Connect(function()
+			ContextActionService:UnbindAction(ACTION_WRAP)
+		end)
+		return row
+	end
+
 	local function buildPay(payload: any): Instance
 		local screen: Frame = Theme.make("Frame", {
 			Name = "Terminal",
@@ -474,7 +580,7 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			return
 		end
 		local kind = payload.kind
-		if kind ~= "slice" and kind ~= "weigh" and kind ~= "pay" and kind ~= "pick" then
+		if kind ~= "slice" and kind ~= "weigh" and kind ~= "pay" and kind ~= "pick" and kind ~= "wrap" then
 			return
 		end
 		-- Un nouveau mini-jeu remplace l'éventuel précédent (sans envoi : le serveur a émis un nouveau jeton).
@@ -499,9 +605,9 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 		local speed = 0
 
 		-- Le pick n'a qu'un bouton Annuler (pleine largeur) ; les autres jeux ont Arrêter + Annuler.
-		primaryBtn.Visible = kind ~= "pick"
+		primaryBtn.Visible = kind ~= "pick" and kind ~= "wrap"
 		card.Active = true -- un clic sur le bandeau ne doit pas choisir l'article caché derrière
-		cancelBtn.Size = if kind == "pick" then UDim2.new(1, 0, 1, 0) else UDim2.new(0.38, -4, 1, 0)
+		cancelBtn.Size = if kind == "pick" or kind == "wrap" then UDim2.new(1, 0, 1, 0) else UDim2.new(0.38, -4, 1, 0)
 
 		if kind == "pick" then
 			title.Text = "Choisis : " .. (if type(productName) == "string" then productName else "l'article demandé")
@@ -538,6 +644,14 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 				Enum.KeyCode.ButtonL1,
 				Enum.KeyCode.ButtonR1
 			)
+		elseif kind == "wrap" then
+			title.Text = "Emballer" .. nameSuffix
+			instruction.Text = "Appuie sur les flèches dans l'ordre pour plier le papier (← ↑ → ↓ ou ZQSD)."
+			stageContent = buildWrap(function(score: number)
+				if session == cur and not cur.finished then
+					finish(math.floor(score * 1000 + 0.5) / 1000)
+				end
+			end)
 		elseif kind == "slice" then
 			title.Text = "Trancheuse" .. nameSuffix
 			instruction.Text = "Arrête le curseur dans la zone verte."

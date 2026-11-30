@@ -471,43 +471,27 @@ local function run(job: Job, productId: string, targetQty: number)
 	end
 	follow:Disconnect()
 
-	-- Emballage
+	-- Pas d'emballage automatique : la portion reste OUVERTE sur sa feuille (le joueur emballe
+	-- ensuite à la planche, mini-jeu « Emballer »). Feuille + portion = un seul visuel « Paquet ».
 	local finalVisual = iv
 	if sheet then
 		local sh = sheet :: Paper.Sheet
-		local function sheetSide(side: Arms.Side): () -> CFrame
-			return function()
-				local sign = if side == "Right" then 1 else -1
-				local p = sh.getCFrame() * CFrame.new(sign * SHEET_W * 0.42, 0.12, 0.05)
-				local cam = workspace.CurrentCamera
-				local from = if cam then cam.CFrame.Position else p.Position
-				return Arms.grip(p.Position, (p.Position - from).Unit, -Vector3.yAxis)
-			end
-		end
-		if Gestures.withinReach(sh.getCFrame().Position) then
-			Arms.setTarget("Left", "action", sheetSide("Left"))
-			Arms.setTarget("Right", "action", sheetSide("Right"))
-			if not job:wait(0.2) then
-				return
-			end
-		else
-			Arms.setTarget("Right", "action", nil)
-		end
-		if not sh.fold(job, (if layFlat then iv.size.Z else iv.size.Y) + 0.02) then
-			return
-		end
-		iv.model:Destroy()
+		iv.model.Parent = sh.model
+		job:remove(iv.model)
 		for _, pv in extras do
-			pv.model:Destroy()
+			pv.model.Parent = sh.model
+			job:remove(pv.model)
 		end
-		local pk = sh.toPacket(job, productId)
-		if not pk then
+		job:remove(sh.model)
+		local open = Util.wrap(sh.model, "Paquet")
+		if not open then
 			return
 		end
-		finalVisual = pk :: Visual
+		finalVisual = open :: Visual
 		job:add(finalVisual.model)
 		Arms.setTarget("Left", "action", nil)
 	end
+	local _ = layFlat
 	if scale then
 		local sc = scale :: Stations.Scale
 		job:spawn(function()
