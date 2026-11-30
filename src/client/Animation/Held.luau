@@ -16,7 +16,7 @@ type Visual = Util.Visual
 local Held = {}
 
 local BAG_KEY = "bag"
-local ITEM_LOCAL = CFrame.new(0.34, -0.92, -1.7) * CFrame.Angles(math.rad(14), math.rad(-18), 0)
+local ITEM_LOCAL = CFrame.new(0.3, -0.98, -1.8) * CFrame.Angles(math.rad(14), math.rad(-18), 0)
 local BAG_LOCAL = CFrame.new(0.42, -1.12, -1.55) * CFrame.Angles(0, math.rad(-20), 0)
 local TUCK_OFFSET = CFrame.new(0.15, -0.9, 0.25)
 local FOLLOW_SPEED = 12
@@ -66,7 +66,12 @@ local function rightHand(): CFrame?
 		return Arms.grip(top, -Vector3.yAxis + look * 0.3, -cam.CFrame.RightVector)
 	end
 	local under = c.Position - Vector3.new(0, it.visual.size.Y / 2 + 0.1, 0) + cam.CFrame.RightVector * 0.05
-	return Arms.grip(under, look - Vector3.new(0, 0.2, 0), Vector3.yAxis)
+	-- Main sur le côté droit de l'article (pas dessous) : elle ne traverse plus l'objet ni ne cache la vue.
+	local right = cam.CFrame.RightVector
+	local side = c.Position + right * (math.max(it.visual.size.X, it.visual.size.Z) / 2 + 0.07)
+		- Vector3.new(0, it.visual.size.Y * 0.2, 0)
+	local _ = under
+	return Arms.grip(side, look, -right)
 end
 
 local function bind()

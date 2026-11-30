@@ -60,7 +60,7 @@ local REST_LOCAL = {
 
 -- Manches : couleur (nil = pas de manches). Vert anis de la boutique par défaut (le noir #1E1F22
 -- est disponible via Animation.SetSleeves).
-local sleeveColor: Color3? = Color3.fromRGB(165, 196, 58)
+local sleeveColor: Color3? = Color3.fromRGB(232, 196, 160) -- beige (demande de l'utilisateur)
 local cuffColor: Color3? = nil
 local FOREARM_SLIM = 0.6
 local HAND_SLIM = 0.62

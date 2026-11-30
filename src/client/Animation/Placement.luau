@@ -209,8 +209,9 @@ local function closeupCFrame(station: string?): CFrame?
 	local toStand = Vector3.new(cfg.stand.X - look.X, 0, cfg.stand.Z - look.Z)
 	local dir = if toStand.Magnitude > 1e-3 then toStand.Unit else Vector3.new(0, 0, -1)
 	local high = look.Y > 4.5 -- étagère murale à hauteur des yeux
-	local dist = if high then 2.8 else 3.2
-	local up = if high then 0.35 else 1.25
+	-- Le joueur se penche au-dessus du plan de travail : caméra plus haute et plus avancée vers la vitrine.
+	local dist = if high then 2.6 else 1.9
+	local up = if high then 0.35 else 1.95
 	local pos = look + dir * dist + Vector3.new(0, up, 0)
 	return CFrame.lookAt(pos, look)
 end
@@ -266,8 +267,11 @@ function Placement.beginCloseup(station: string?)
 				panAmount = math.clamp(panAmount + math.sign(mx) * dt * 1.4 * ((math.abs(mx) - 0.6) / 0.4), -1, 1)
 			end
 			local m = panAmount
-			local pan = CFrame.new(m * 3.5, 0, 0) * CFrame.Angles(0, -m * 0.5, 0)
-			c.CFrame = from:Lerp(g * pan, a)
+			-- glissement horizontal + rotation autour de la verticale du monde (pas de roulis quand on regarde vers le bas)
+			local right = Vector3.new(g.RightVector.X, 0, g.RightVector.Z)
+			right = if right.Magnitude > 1e-3 then right.Unit else Vector3.xAxis
+			local target = CFrame.new(g.Position + right * (m * 3.5)) * CFrame.fromAxisAngle(Vector3.yAxis, -m * 0.5) * g.Rotation
+			c.CFrame = from:Lerp(target, a)
 		end
 	end)
 end

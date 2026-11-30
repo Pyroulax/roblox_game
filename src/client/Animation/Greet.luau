@@ -22,6 +22,11 @@ local function makePad(): Visual?
 		local line = Util.part(Vector3.new(0.2, 0.017, 0.008), Color3.fromRGB(150, 160, 190), { Name = "Ligne" })
 		line.CFrame = CFrame.new(-0.02, 0.001, -0.08 + i * 0.07)
 		line.Parent = model
+		-- écriture qui apparaît au fil du griffonnage (rendue visible dans run)
+		local ink = Util.part(Vector3.new(0.17, 0.02, 0.012), Color3.fromRGB(30, 40, 90), { Name = "Encre" .. i })
+		ink.CFrame = CFrame.new(-0.035, 0.002, -0.095 + i * 0.07)
+		ink.Transparency = 1
+		ink.Parent = model
 	end
 	model.PrimaryPart = page
 	return Util.wrap(model, "Carnet")
@@ -29,10 +34,10 @@ end
 
 local function makePencil(): Visual?
 	local model = Instance.new("Model")
-	local body = Util.part(Vector3.new(0.24, 0.03, 0.03), Color3.fromRGB(240, 196, 60), { Shape = Enum.PartType.Cylinder })
+	local body = Util.part(Vector3.new(0.34, 0.035, 0.035), Color3.fromRGB(240, 196, 60), { Shape = Enum.PartType.Cylinder })
 	body.Parent = model
 	local tip = Util.part(Vector3.new(0.04, 0.02, 0.02), Color3.fromRGB(40, 40, 40), { Shape = Enum.PartType.Cylinder })
-	tip.CFrame = CFrame.new(-0.13, 0, 0)
+	tip.CFrame = CFrame.new(-0.18, 0, 0)
 	tip.Parent = model
 	model.PrimaryPart = body
 	return Util.wrap(model, "Crayon")
@@ -67,10 +72,11 @@ local function run(job: Job)
 	local pv, cv = pad :: Visual, pencil :: Visual
 	job:add(pv.model)
 	job:add(cv.model)
-	local padLocal = Vector3.new(-0.2, -0.62, -1.6)
+	-- Carnet bien au centre, incliné vers le regard, pour voir l'écriture apparaître.
+	local padLocal = Vector3.new(-0.22, -0.18, -1.55)
 	local raise = 0
 	local function padCF(): CFrame
-		return Gestures.camCF(padLocal + Vector3.new(0, -0.7 * (1 - raise), 0), CFrame.Angles(math.rad(50), math.rad(12), 0))
+		return Gestures.camCF(padLocal + Vector3.new(0, -0.7 * (1 - raise), 0), CFrame.Angles(math.rad(62), math.rad(6), 0))
 	end
 	local scribble = 0
 	local function pencilCF(): CFrame
@@ -83,14 +89,18 @@ local function run(job: Job)
 		Util.setCenter(cv, pencilCF())
 	end))
 	-- main gauche sous le carnet (paume vers le haut), pour ne pas cacher la page
+	-- main gauche : bas du carnet, côté gauche (ne passe plus devant la page)
 	Arms.setTarget("Left", "action", function()
 		local c = padCF()
-		local p = c * CFrame.new(-0.08, -0.16, 0.16)
-		return Arms.grip(p.Position, c.LookVector, c.UpVector)
+		local p = c * CFrame.new(-0.2, -0.05, 0.22)
+		return Arms.grip(p.Position, c.LookVector, -c.RightVector)
 	end)
 	Arms.setTarget("Right", "action", function()
 		local c = pencilCF()
-		return Arms.grip(c.Position + c.RightVector * 0.1 + Vector3.new(0, 0.05, 0), -c.RightVector, -Gestures.camDir(Vector3.xAxis))
+		-- main tenue en bas à droite du crayon : l'avant-bras passe sous le carnet, la page reste visible
+		local cam = workspace.CurrentCamera
+		local r = if cam then cam.CFrame.RightVector else c.RightVector
+		return Arms.grip(c.Position + r * 0.3 + Vector3.new(0, -0.22, 0), -c.RightVector, -Gestures.camDir(Vector3.xAxis))
 	end)
 	if not job:tween(0.3, function(a)
 		raise = Util.easeOutBack(a)
@@ -98,8 +108,14 @@ local function run(job: Job)
 		return
 	end
 	local t1 = os.clock()
-	while job.alive and os.clock() - t1 < 1.1 do
+	while job.alive and os.clock() - t1 < 1.4 do
 		scribble = os.clock() - t1
+		for i = 1, 3 do
+			local ink = pv.model:FindFirstChild("Encre" .. i, true)
+			if ink and ink:IsA("BasePart") then
+				ink.Transparency = if scribble > (i - 1) * 0.42 + 0.15 then 0 else 1
+			end
+		end
 		task.wait()
 	end
 	if not job:tween(0.3, function(a)
