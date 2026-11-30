@@ -167,12 +167,20 @@ function Reports.new(gui: ScreenGui, ctx: Theme.Ctx): Reports
 			addRow("Facture fournisseurs", Format.Money(Theme.num(d.supplierBill, 0)))
 			-- V1.5 : amendes éventuelles (inspection, papiers en retard ou faux)
 			local inspectionFines = Theme.num(d.inspectionFines, 0)
+			-- Amendes d'inspection et erreurs de papiers : débitées sur le moment (hors « Total payé »).
+			-- Retard des papiers : payé maintenant, compris dans « Total payé ».
+			-- (paperworkFine = paperworkFines = erreurs + retard : ne pas additionner les deux champs.)
 			if inspectionFines > 0 then
-				addRow("Amendes d'inspection", Format.Money(inspectionFines), C.Danger)
+				addRow("Amendes d'inspection (déjà payées)", Format.Money(inspectionFines), C.Danger)
 			end
-			local paperFine = Theme.num(d.paperworkFine, 0) + Theme.num(d.paperworkLateFine, 0) + Theme.num(d.lateFine, 0)
-			if paperFine > 0 then
-				addRow("Amende papiers", Format.Money(paperFine), C.Danger)
+			local lateFine = Theme.num(d.paperworkLateFine, Theme.num(d.lateFine, 0))
+			local paperTotal = Theme.num(d.paperworkFines, Theme.num(d.paperworkFine, 0))
+			local errorFine = math.max(paperTotal - lateFine, 0)
+			if errorFine > 0 then
+				addRow("Erreurs de papiers (déjà payées)", Format.Money(errorFine), C.Danger)
+			end
+			if lateFine > 0 then
+				addRow("Papiers en retard", Format.Money(lateFine), C.Danger)
 			end
 			addRow("Total payé", Format.Money(Theme.num(d.totalPaid, 0)), C.Warning, true)
 			local money = Theme.num(d.money, 0)
@@ -215,6 +223,8 @@ function Reports.new(gui: ScreenGui, ctx: Theme.Ctx): Reports
 		if entry.kind ~= "gameover" then
 			title.TextColor3 = C.OffWhite
 		end
+		-- Bouton principal sur toute la largeur quand il est seul (mois, inspection, faillite).
+		primaryBtn.Size = if secondaryBtn.Visible then UDim2.new(0.62, -4, 1, 0) else UDim2.new(1, 0, 1, 0)
 		Theme.setEnabled(primaryBtn, true)
 		gui.Enabled = true
 		Theme.focus(primaryBtn)
@@ -283,7 +293,7 @@ function Reports.new(gui: ScreenGui, ctx: Theme.Ctx): Reports
 		end
 	end)
 
-	-- Manette : B ferme le rapport affiché (sauf la faillite, qui demande « Recommencer »).
+	-- Manette B ou clavier Entrée : ferme le rapport affiché (sauf la faillite, qui demande « Recommencer »).
 	-- A valide le bouton sélectionné (navigation manette standard, focus sur le bouton principal).
 	game:GetService("ContextActionService"):BindActionAtPriority("EpiReportsBack", function(_: string, inputState: Enum.UserInputState, _: InputObject)
 		if not gui.Enabled or not current then
@@ -294,7 +304,7 @@ function Reports.new(gui: ScreenGui, ctx: Theme.Ctx): Reports
 			hide()
 		end
 		return Enum.ContextActionResult.Sink
-	end, false, Enum.ContextActionPriority.High.Value, Enum.KeyCode.ButtonB)
+	end, false, Enum.ContextActionPriority.High.Value, Enum.KeyCode.ButtonB, Enum.KeyCode.Return, Enum.KeyCode.KeypadEnter)
 
 	local function asTable(v: any): { [string]: any }
 		return if type(v) == "table" then v else {}

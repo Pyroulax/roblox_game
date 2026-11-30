@@ -55,7 +55,9 @@ local function makeQuestion(text: string, value: number, integer: boolean, fallb
 	local choices, correct = {}, 1
 	for pos, idx in order do
 		local v = values[idx]
-		table.insert(choices, if integer then tostring(v) else Format.Money(v))
+		-- Montants arrondis à l'euro : affichés sans centimes (« 38 € » et non « 38,00 € », qui ne
+		-- correspondrait pas au chiffre exact de l'onglet Comptes, ex. 37,81 €).
+		table.insert(choices, if integer then tostring(v) else (string.gsub(Format.Money(v), ",00 ", " ")))
 		if idx == 1 then
 			correct = pos
 		end
@@ -72,11 +74,11 @@ local function generate(): { Question }
 	local tServed = if today then today.customersServed else 0
 	local tTips = if today then today.tips else 0
 	local pool: { Question } = {
-		makeQuestion("Chiffre d'affaires du mois jusqu'à hier ?", math.max(0, m.revenue - tRevenue), false, 400),
+		makeQuestion("Chiffre d'affaires du mois jusqu'à hier (arrondi à l'euro) ?", math.max(0, m.revenue - tRevenue), false, 400),
 		makeQuestion("Nombre de clients servis ce mois-ci (jusqu'à hier) ?", math.max(0, m.customersServed - tServed), true, 12),
-		makeQuestion("Montant des achats fournisseur ce mois-ci ?", math.max(0, m.supplierCosts), false, 300),
-		makeQuestion("Pourboires reçus ce mois-ci (jusqu'à hier) ?", math.max(0, m.tips - tTips), false, 30),
-		makeQuestion("Valeur des produits périmés jetés ce mois-ci ?", math.max(0, m.waste), false, 40),
+		makeQuestion("Montant des achats fournisseur ce mois-ci (arrondi à l'euro) ?", math.max(0, m.supplierCosts), false, 300),
+		makeQuestion("Pourboires reçus ce mois-ci, jusqu'à hier (arrondi à l'euro) ?", math.max(0, m.tips - tTips), false, 30),
+		makeQuestion("Valeur des produits périmés jetés ce mois-ci (arrondi à l'euro) ?", math.max(0, m.waste), false, 40),
 	}
 	-- Les 3 premières (CA, clients, achats) sont toujours posées ; les autres complètent si Questions > 3.
 	local out: { Question } = {}

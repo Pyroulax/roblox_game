@@ -652,6 +652,9 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 		primaryBtn.Visible = kind ~= "pick" and kind ~= "wrap"
 		card.Active = true -- un clic sur le bandeau ne doit pas choisir l'article caché derrière
 		cancelBtn.Size = if kind == "pick" or kind == "wrap" then UDim2.new(1, 0, 1, 0) else UDim2.new(0.38, -4, 1, 0)
+		-- Choix en vitrine sur écran bas (téléphone en paysage) : bandeau réduit au titre + Annuler,
+		-- pour laisser voir les articles.
+		instruction.Visible = not (kind == "pick" and gui.AbsoluteSize.Y > 0 and gui.AbsoluteSize.Y < 420)
 
 		if kind == "pick" then
 			title.Text = "Choisis : " .. (if type(productName) == "string" then productName else "l'article demandé")

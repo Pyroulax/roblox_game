@@ -319,7 +319,7 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 			})
 			Theme.round(dot)
 			Theme.label({
-				Text = if failed then "✕" elseif done then "✓" else tostring(i),
+				Text = if failed then "×" elseif done then "✓" else tostring(i),
 				TextColor3 = if done then C.Black else C.OffWhite,
 				FontFace = Theme.Font.Bold,
 				TextSize = 14,

@@ -307,12 +307,28 @@ end
 Net.Event("StateChanged").OnClientEvent:Connect(applyState)
 -- Pendant le choix en vitrine, le panneau de commande est masqué (il cachait les articles).
 local picking = false
+local lastOrder: any = nil -- dernier OrderUpdated reçu (réaffiché à la fin du choix en vitrine)
 local function setPicking(on: boolean)
+	local was = picking
 	picking = on
 	local p = hudGui:FindFirstChild("OrderPanel")
 	if p and p:IsA("GuiObject") then
 		p.Visible = not on
 	end
+	if was and not on then
+		orderPanel.update(lastOrder) -- les mises à jour reçues pendant le choix étaient ignorées
+	end
+end
+-- Choix annulé (bouton Annuler, Échap, B) : le serveur n'envoie pas d'ActionPlayed « pick ».
+-- Sans ceci, « picking » restait vrai : invites E désactivées et panneau de commande masqué
+-- jusqu'à la fin de la commande (partie bloquée).
+if miniGameCard then
+	local card: GuiObject = miniGameCard
+	card:GetPropertyChangedSignal("Visible"):Connect(function()
+		if not card.Visible and picking then
+			setPicking(false)
+		end
+	end)
 end
 Net.Event("MiniGameStart").OnClientEvent:Connect(function(payload: any)
 	setPicking(type(payload) == "table" and payload.kind == "pick")
@@ -323,6 +339,7 @@ Net.Event("ActionPlayed").OnClientEvent:Connect(function(a: any)
 	end
 end)
 Net.Event("OrderUpdated").OnClientEvent:Connect(function(order: any)
+	lastOrder = order
 	if type(order) ~= "table" then
 		setPicking(false)
 	end
@@ -380,7 +397,15 @@ task.spawn(function()
 end)
 task.spawn(function()
 	Net.Event("InspectionReport").OnClientEvent:Connect(function(data: any)
-		reports.pushInspection(data)
+		-- L'inspection tombe souvent pendant le service : on attend la fin du mini-jeu / du choix en
+		-- vitrine pour ne pas recouvrir la carte du mini-jeu (ni bloquer ses boutons).
+		task.spawn(function()
+			local waited = 0
+			while (miniGames.isOpen() or picking) and waited < 120 do
+				waited += task.wait(0.25)
+			end
+			reports.pushInspection(data)
+		end)
 	end)
 end)
 

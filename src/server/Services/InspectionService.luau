@@ -115,7 +115,7 @@ local function evaluate()
 		reputation = -CFG.FaultReputation * #faults
 		EconomyService.Fine(fine, "inspectionFines")
 		EconomyService.AddReputation(reputation, true)
-		ShopState.Notify(nil, "Inspection : " .. #faults .. " faute(s), amende de " .. Format.Money(fine) .. ".", "error")
+		ShopState.Notify(nil, "Inspection : " .. #faults .. (if #faults > 1 then " fautes" else " faute") .. ", amende de " .. Format.Money(fine) .. ".", "error")
 	end
 	ShopState.FireOwner("InspectionReport", { faults = faults, fine = fine, reputation = reputation })
 	EconomyService.RequestSave()

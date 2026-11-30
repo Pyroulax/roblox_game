@@ -178,7 +178,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		Size = UDim2.new(1, -54, 1, 0),
 		Parent = header,
 	})
-	local closeBtn = Theme.button("✕", "secondary", {
+	local closeBtn = Theme.button("×", "secondary", {
 		Name = "Close",
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(1, 0),
@@ -212,6 +212,29 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		BackgroundTransparency = 1,
 		Parent = panel,
 	})
+
+	-- Écran bas (téléphone en paysage, ~340 px de haut) : le titre « Tablette » est masqué et les onglets
+	-- montent à côté du bouton ×, pour laisser la place au contenu (sinon à peine une ligne visible).
+	local titleLabel = header:FindFirstChildWhichIsA("TextLabel")
+	local function fitHeight()
+		local compact = panel.AbsoluteSize.Y > 0 and panel.AbsoluteSize.Y < 420
+		if titleLabel then
+			titleLabel.Visible = not compact
+		end
+		if compact then
+			tabsRow.Position = UDim2.fromOffset(0, 0)
+			tabsRow.Size = UDim2.new(1, -52, 0, 50)
+			pagesHost.Position = UDim2.fromOffset(0, 54)
+			pagesHost.Size = UDim2.new(1, 0, 1, -54)
+		else
+			tabsRow.Position = UDim2.fromOffset(0, 48)
+			tabsRow.Size = UDim2.new(1, 0, 0, 50)
+			pagesHost.Position = UDim2.fromOffset(0, 102)
+			pagesHost.Size = UDim2.new(1, 0, 1, -102)
+		end
+	end
+	panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitHeight)
+	task.defer(fitHeight)
 
 	local tabButtons: { [string]: TextButton } = {}
 	local pages: { [string]: Frame } = {}
@@ -1106,7 +1129,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 			TextXAlignment = Enum.TextXAlignment.Right,
 			Parent = progressRow,
 		})
-		local stopBtn = Theme.button("✕", "danger", {
+		local stopBtn = Theme.button("×", "danger", {
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.fromScale(1, 0.5),
 			Size = UDim2.fromOffset(44, 44),
@@ -1219,7 +1242,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 				Size = UDim2.new(1, -64, 1, 0),
 				Parent = row,
 			})
-			local x = Theme.button("✕", "secondary", {
+			local x = Theme.button("×", "secondary", {
 				AnchorPoint = Vector2.new(1, 0.5),
 				Position = UDim2.fromScale(1, 0.5),
 				Size = UDim2.fromOffset(44, 44),

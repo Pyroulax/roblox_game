@@ -469,7 +469,7 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 					local name = if type(e.name) == "string" then e.name else tostring(e.id)
 					local queued = if type(e.queue) == "table" then #e.queue else 0
 					table.insert(lines, string.format(
-						"%s : %s %d %%%s",
+						"%s : %s %d\u{A0}%%%s", -- espace insécable : « 60 % » ne se coupe pas en fin de ligne
 						name,
 						shortMission(e.mission),
 						math.floor(math.clamp(Theme.num(e.progress, 0), 0, 1) * 100 + 0.5),

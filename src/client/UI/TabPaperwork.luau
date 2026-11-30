@@ -202,7 +202,8 @@ function TabPaperwork.new(page: Frame, kit: any): Tab
 			end
 			payload[qi] = a
 		end
-		local ok = ctx.request("SubmitPaperwork", payload)
+		-- Le serveur annonce déjà le résultat (Notify, couleur selon les erreurs) : pas de second toast.
+		local ok = ctx.invoke("SubmitPaperwork", payload)
 		if ok then
 			clearForm()
 		end

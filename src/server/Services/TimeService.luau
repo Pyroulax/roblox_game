@@ -214,7 +214,7 @@ function TimeService.NextDay(player: Player): (boolean, string)
 		ShopState.Notify(player, "Produits périmés jetés : " .. Format.Money(waste) .. " perdus.", "warning")
 	end
 	if delivered > 0 then
-		ShopState.Notify(player, "Livraison arrivée : " .. delivered .. " référence(s) en cartons devant la chambre froide, à ranger.", "success")
+		ShopState.Notify(player, "Livraison arrivée : " .. delivered .. (if delivered > 1 then " références" else " référence") .. " en cartons devant la chambre froide, à ranger.", "success")
 	end
 	return true, ShopState.WeekdayName(data.day) .. " (jour " .. data.day .. ") : préparation."
 end

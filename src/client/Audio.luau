@@ -22,7 +22,9 @@ local GameConfig = require(Config:WaitForChild("GameConfig") :: ModuleScript)
 
 local Audio = {}
 
-local GROUP_VOLUMES = { Ambiance = 0.8, Effets = 1, Interface = 1 }
+local MusicConfig = require(Config:WaitForChild("Music") :: ModuleScript)
+
+local GROUP_VOLUMES = { Ambiance = 0.8, Effets = 1, Interface = 1, Musique = MusicConfig.GroupVolume }
 local AMBIENCE_BILAN_FACTOR = 0.35 -- volume de l'ambiance pendant le bilan (part du volume normal)
 local AMBIENCE_PHASES = { Preparation = true, Ouvert = true, Pause = true, Fermeture = true }
 local UI_FEEDBACK_COOLDOWN = 0.5 -- s entre deux carillons succès / erreur
@@ -181,6 +183,71 @@ local function setAmbience(phase: string)
 	end
 end
 
+----------------------------------------------------------------------------------------------------
+-- Musique de fond (playlist en boucle, ordre mélangé, fondu entre les pistes)
+----------------------------------------------------------------------------------------------------
+
+local musicSound: Sound? = nil
+local musicFactor = 1
+
+local function musicTarget(): number
+	return MusicConfig.Volume * musicFactor
+end
+
+local function startMusic()
+	local tracks = MusicConfig.Tracks
+	if #tracks == 0 then
+		return
+	end
+	local s = Instance.new("Sound")
+	s.Name = "Epi_Musique"
+	s.Looped = false
+	s.Volume = 0
+	s.SoundGroup = group("Musique")
+	s.Parent = SoundService
+	musicSound = s
+	task.spawn(function()
+		local order: { number } = {}
+		local last = 0
+		while s.Parent do
+			if #order == 0 then
+				for i = 1, #tracks do
+					table.insert(order, math.random(1, #order + 1), i)
+				end
+				if order[1] == last and #order > 1 then
+					order[1], order[#order] = order[#order], order[1]
+				end
+			end
+			local index = table.remove(order, 1) :: number
+			last = index
+			s.SoundId = tracks[index].id
+			s.TimePosition = 0
+			s:Play()
+			TweenService:Create(s, TweenInfo.new(MusicConfig.FadeSeconds), { Volume = musicTarget() }):Play()
+			-- Attend la fin de la piste (ou un échec de chargement : on passe à la suivante).
+			local t0 = os.clock()
+			while s.Parent and (s.IsPlaying or os.clock() - t0 < 5) do
+				if s.IsLoaded and s.TimeLength > 0 and s.TimePosition >= s.TimeLength - MusicConfig.FadeSeconds then
+					TweenService:Create(s, TweenInfo.new(MusicConfig.FadeSeconds), { Volume = 0 }):Play()
+					task.wait(MusicConfig.FadeSeconds)
+					s:Stop()
+					break
+				end
+				task.wait(0.5)
+			end
+			task.wait(MusicConfig.GapSeconds)
+		end
+	end)
+end
+
+local function setMusicPhase(phase: string)
+	musicFactor = if phase == "Bilan" then MusicConfig.BilanFactor else 1
+	local s = musicSound
+	if s and s.IsPlaying then
+		TweenService:Create(s, TweenInfo.new(1.5), { Volume = musicTarget() }):Play()
+	end
+end
+
 local function onState(snapshot: any)
 	if type(snapshot) ~= "table" or type(snapshot.phase) ~= "string" then
 		return
@@ -195,6 +262,7 @@ local function onState(snapshot: any)
 		play("rideau")
 	end
 	setAmbience(phase)
+	setMusicPhase(phase)
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -332,6 +400,7 @@ function Audio.Start()
 	for name in GROUP_VOLUMES do
 		group(name)
 	end
+	startMusic()
 
 	-- Préchargement des sons disponibles (sans bloquer).
 	task.spawn(function()
