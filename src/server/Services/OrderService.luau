@@ -93,8 +93,8 @@ local STEP_STATION: { [string]: string } = { slice = "Trancheuse", weigh = "Bala
 local STEP_VERB: { [string]: string } = { slice = "tranche", weigh = "pèse" }
 local DISPLAY_STATIONS: { [string]: boolean } = { Etalage_Gauche = true, Etalage_Droit = true, Etageres_Murales = true }
 local STATION_LABEL: { [string]: string } = {
-	Etalage_Gauche = "Vitrine gauche",
-	Etalage_Droit = "Vitrine droite",
+	Etalage_Gauche = "Vitrine droite",
+	Etalage_Droit = "Vitrine gauche",
 	Etageres_Murales = "Étagère",
 	Trancheuse = "Trancheuse",
 	Balance = "Balance",
@@ -170,8 +170,8 @@ local function defineStations()
 	-- bbox V1 ≈ (28.1, 2.3, -20) -> ancre côté personnel ≈ (28.2, 3.6, -22.8)
 	def("Balance", "Balance", relativeTo("Balance", { "Balance" }, Vector3.new(0.1, 1.3, -2.8), "Pose", Vector3.new(0, 0.3, 0)))
 	-- vitrines : ancre côté personnel (≈ 2 studs derrière le centre, au-dessus du plan de travail)
-	def("Etalage_Gauche", "Vitrine gauche", relativeTo("Etalage_Gauche", { "Etalage_Gauche" }, Vector3.new(0.2, 1.0, -2.0)))
-	def("Etalage_Droit", "Vitrine droite", relativeTo("Etalage_Droit", { "Etalage_Droit" }, Vector3.new(0.2, 1.0, -2.0)))
+	def("Etalage_Gauche", "Vitrine droite", relativeTo("Etalage_Gauche", { "Etalage_Gauche" }, Vector3.new(0.2, 1.0, -2.0)))
+	def("Etalage_Droit", "Vitrine gauche", relativeTo("Etalage_Droit", { "Etalage_Droit" }, Vector3.new(0.2, 1.0, -2.0)))
 	-- bbox ≈ (30.1, 7, -30.2) -> ancre ≈ (30, 5, -29.5)
 	def("Etageres_Murales", "Étagère", relativeTo("Etageres_Murales", { "Etageres_Murales" }, Vector3.new(-0.1, -2.0, 0.7)))
 	def("Preparation", "Planche", relativeTo("Preparation", { "Planche_Preparation" }, Vector3.new(0, 0.3, 0)))

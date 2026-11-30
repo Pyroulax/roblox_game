@@ -115,12 +115,61 @@ function Picker.new(): Picker
 	local conns: { RBXScriptConnection } = {}
 
 	local highlight: Highlight? = nil
+	local Products = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Config"):WaitForChild("Products")) :: any
+
+	-- Étiquette du nom de l'article survolé : suit le pointeur (ScreenGui, toujours au premier plan).
+	local nameGui: ScreenGui? = nil
+	local nameLabel: TextLabel? = nil
+	local function nameTag(): TextLabel
+		if nameLabel and nameLabel.Parent then
+			return nameLabel
+		end
+		local pgui = game:GetService("Players").LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		local g = Instance.new("ScreenGui")
+		g.Name = "EpiPickName"
+		g.ResetOnSpawn = false
+		g.IgnoreGuiInset = true
+		g.DisplayOrder = 50
+		local lbl = Instance.new("TextLabel")
+		lbl.Name = "Texte"
+		lbl.AnchorPoint = Vector2.new(0.5, 1)
+		lbl.Size = UDim2.fromOffset(220, 30)
+		lbl.BackgroundColor3 = Color3.fromRGB(30, 31, 34)
+		lbl.BackgroundTransparency = 0.15
+		lbl.TextColor3 = Color3.fromRGB(240, 238, 232)
+		lbl.TextScaled = true
+		lbl.Font = Enum.Font.GothamBold
+		lbl.Visible = false
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 8)
+		corner.Parent = lbl
+		lbl.Parent = g
+		g.Parent = pgui
+		nameGui, nameLabel = g, lbl
+		return lbl
+	end
+	local function moveNameTag()
+		if nameLabel and nameLabel.Visible then
+			local m = UserInputService:GetMouseLocation()
+			nameLabel.Position = UDim2.fromOffset(m.X, m.Y - 18)
+		end
+	end
 
 	local function setHover(t: Target?)
+		moveNameTag()
 		if hovered == t then
 			return
 		end
 		hovered = t
+		local lbl = nameTag()
+		if t then
+			local prod = Products.Get(t.productId)
+			lbl.Text = if prod then prod.name else t.productId
+			lbl.Visible = UserInputService.MouseEnabled and not UserInputService.TouchEnabled
+			moveNameTag()
+		else
+			lbl.Visible = false
+		end
 		if t then
 			local h = highlight
 			if not h then
@@ -286,8 +335,9 @@ function Picker.new(): Picker
 			if selectedIndex ~= 0 then
 				return -- sélection manette/clavier en cours : elle prime sur le pointeur
 			end
-			local last = UserInputService:GetLastInputType()
-			if last == Enum.UserInputType.MouseMovement or last == Enum.UserInputType.MouseButton1 then
+			-- Survol dès qu'une souris existe (ne dépend plus du dernier type d'entrée : après la touche E,
+			-- l'article sous le pointeur doit déjà être en surbrillance avec son nom).
+			if UserInputService.MouseEnabled and not UserInputService.TouchEnabled then
 				setHover(targetAt(UserInputService:GetMouseLocation(), MOUSE_TOLERANCE))
 			end
 		end))

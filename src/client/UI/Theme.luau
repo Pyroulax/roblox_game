@@ -238,8 +238,8 @@ end
 
 -- Noms courts des vitrines (Products.display).
 Theme.DisplayNames = {
-	Etalage_Gauche = "Vitrine gauche",
-	Etalage_Droit = "Vitrine droite",
+	Etalage_Gauche = "Vitrine droite",
+	Etalage_Droit = "Vitrine gauche",
 	Etageres_Murales = "Étagère",
 } :: { [string]: string }
 

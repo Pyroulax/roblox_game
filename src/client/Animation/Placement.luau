@@ -36,6 +36,7 @@ local cameraBound = false
 
 -- Gros plan
 local closeupActive = false
+local panAmount = 0 -- défilement horizontal du gros plan (-1..1)
 local closeupConn: RBXScriptConnection? = nil
 local previousCameraType: Enum.CameraType? = nil
 
@@ -208,7 +209,7 @@ local function closeupCFrame(station: string?): CFrame?
 	local toStand = Vector3.new(cfg.stand.X - look.X, 0, cfg.stand.Z - look.Z)
 	local dir = if toStand.Magnitude > 1e-3 then toStand.Unit else Vector3.new(0, 0, -1)
 	local high = look.Y > 4.5 -- étagère murale à hauteur des yeux
-	local dist = if high then 2.3 else 2.6
+	local dist = if high then 2.8 else 3.2
 	local up = if high then 0.35 else 1.25
 	local pos = look + dir * dist + Vector3.new(0, up, 0)
 	return CFrame.lookAt(pos, look)
@@ -241,6 +242,7 @@ function Placement.beginCloseup(station: string?)
 		previousCameraType = cam.CameraType
 	end
 	closeupActive = true
+	panAmount = 0
 	unbindCamera()
 	local from = cam.CFrame
 	cam.CameraType = Enum.CameraType.Scriptable
@@ -251,11 +253,21 @@ function Placement.beginCloseup(station: string?)
 		local a = Util.easeInOut(math.min(t / CLOSEUP_IN, 1))
 		local c = workspace.CurrentCamera
 		if c then
-			c.CFrame = from:Lerp(g, a)
-		end
-		if a >= 1 and closeupConn then
-			closeupConn:Disconnect()
-			closeupConn = nil
+			-- Souris à gauche/droite : la caméra glisse et pivote légèrement de ce côté,
+			-- pour atteindre les articles aux extrémités de la vitrine.
+			local mx = 0
+			local vs = c.ViewportSize
+			if vs.X > 0 then
+				mx = math.clamp(game:GetService("UserInputService"):GetMouseLocation().X / vs.X * 2 - 1, -1, 1)
+			end
+			-- Défilement par les bords : souris dans les 20 % de gauche/droite = la vue glisse de ce côté
+			-- et RESTE décalée quand la souris revient vers l'article (pour pouvoir cliquer dessus).
+			if math.abs(mx) > 0.6 then
+				panAmount = math.clamp(panAmount + math.sign(mx) * dt * 1.4 * ((math.abs(mx) - 0.6) / 0.4), -1, 1)
+			end
+			local m = panAmount
+			local pan = CFrame.new(m * 3.5, 0, 0) * CFrame.Angles(0, -m * 0.5, 0)
+			c.CFrame = from:Lerp(g * pan, a)
 		end
 	end)
 end

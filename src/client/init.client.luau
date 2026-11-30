@@ -195,7 +195,30 @@ local function applyState(s: any)
 end
 
 Net.Event("StateChanged").OnClientEvent:Connect(applyState)
+-- Pendant le choix en vitrine, le panneau de commande est masqué (il cachait les articles).
+local picking = false
+local function setPicking(on: boolean)
+	picking = on
+	local p = hudGui:FindFirstChild("OrderPanel")
+	if p and p:IsA("GuiObject") then
+		p.Visible = not on
+	end
+end
+Net.Event("MiniGameStart").OnClientEvent:Connect(function(payload: any)
+	setPicking(type(payload) == "table" and payload.kind == "pick")
+end)
+Net.Event("ActionPlayed").OnClientEvent:Connect(function(a: any)
+	if picking and type(a) == "table" and a.action == "pick" then
+		setPicking(false)
+	end
+end)
 Net.Event("OrderUpdated").OnClientEvent:Connect(function(order: any)
+	if type(order) ~= "table" then
+		setPicking(false)
+	end
+	if picking then
+		return
+	end
 	orderPanel.update(order)
 	if type(order) ~= "table" then
 		miniGames.onOrderCleared()

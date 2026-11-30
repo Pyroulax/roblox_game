@@ -73,7 +73,7 @@ local GameConfig = {
 	-- Le joueur est figé à cet endroit tant que l'action n'est pas terminée (spec V1.3 §3).
 	Stations = {
 		Trancheuse = { stand = Vector3.new(22.6, 3.3, -26.6), look = Vector3.new(22.6, 4.2, -29.5) },
-		Balance = { stand = Vector3.new(28.2, 3.3, -25.4), look = Vector3.new(28.2, 3.8, -20.1) },
+		Balance = { stand = Vector3.new(28.15, 3.3, -22.9), look = Vector3.new(28.2, 3.8, -20.1) },
 		Etalage_Gauche = { stand = Vector3.new(20.8, 3.3, -25.6), look = Vector3.new(20.8, 3.0, -20.6) },
 		Etalage_Droit = { stand = Vector3.new(35.8, 3.3, -25.6), look = Vector3.new(35.8, 3.0, -20.6) },
 		Etageres_Murales = { stand = Vector3.new(30.0, 3.3, -27.2), look = Vector3.new(30.0, 5.2, -30.2) },
