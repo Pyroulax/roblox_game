@@ -23,4 +23,4 @@ Licence : offre gratuite ElevenLabs = usage non commercial avec attribution à E
 
 Total : 390 crédits.
 
-Roblox : non envoyés pour l'instant (dossier non approuvé pour l'upload dans Studio).
+Roblox : envoyés le 2026-11-30 (assets « EpiSeRit_<nom> », compte 7065238535) ; ids dans src/shared/Config/Sounds.luau.

@@ -396,6 +396,14 @@ task.spawn(function()
 	end
 end)
 
+-- Bruitages (src/client/Audio.luau ; sons sans id ignorés).
+local audioOk, audioErr = pcall(function()
+	(require(script:WaitForChild("Audio") :: ModuleScript) :: any).Start()
+end)
+if not audioOk then
+	warn("[Client] Échec du démarrage du module Audio : " .. tostring(audioErr))
+end
+
 -- Caméra première personne et animations (src/client/Animation, ModuleScript facultatif).
 do
 	local Animation = script:FindFirstChild("Animation")
