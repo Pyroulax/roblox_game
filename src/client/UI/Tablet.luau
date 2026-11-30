@@ -13,6 +13,9 @@ local Products = require(Shared:WaitForChild("Config"):WaitForChild("Products") 
 local GameConfig = require(Shared:WaitForChild("Config"):WaitForChild("GameConfig") :: ModuleScript)
 
 local Theme = require(script.Parent.Theme)
+local TabCatering = require(script.Parent.TabCatering)
+local TabUpgrades = require(script.Parent.TabUpgrades)
+local TabPaperwork = require(script.Parent.TabPaperwork)
 local C = Theme.Colors
 
 local CART_MAX = 99
@@ -183,14 +186,22 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 	})
 
 	-- Onglets
-	local tabsRow: Frame = Theme.make("Frame", {
+	-- 7 onglets : barre défilante horizontale (tout tient sur PC ; on fait glisser sur mobile).
+	local tabsRow: ScrollingFrame = Theme.make("ScrollingFrame", {
 		Name = "Tabs",
-		Position = UDim2.fromOffset(0, 50),
-		Size = UDim2.new(1, 0, 0, 44),
+		Position = UDim2.fromOffset(0, 48),
+		Size = UDim2.new(1, 0, 0, 50),
 		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.X,
+		ScrollingDirection = Enum.ScrollingDirection.X,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = C.Inox,
+		VerticalScrollBarInset = Enum.ScrollBarInset.None,
 		Parent = panel,
 	})
-	Theme.hlist(tabsRow, 6)
+	Theme.hlist(tabsRow, 6, Enum.VerticalAlignment.Top)
 
 	local pagesHost: Frame = Theme.make("Frame", {
 		Name = "Pages",
@@ -832,6 +843,10 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		elseif m.type == "cook" then
 			local p = if type(m.recipe) == "string" then Products.Get(m.recipe) else nil
 			return "Cuisiner : " .. (if p then p.name else tostring(m.recipe))
+		elseif m.type == "clean" then
+			return "Nettoyer la boutique"
+		elseif m.type == "catering" then
+			return "Traiteur : " .. (if type(m.name) == "string" then m.name else tostring(m.orderId or ""))
 		end
 		return tostring(m.type)
 	end
@@ -1009,6 +1024,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		refillBtn: TextButton,
 		storeBtn: TextButton,
 		cookBtn: TextButton,
+		cleanBtn: TextButton,
 		data: any,
 	}
 	local cards: { [string]: Card } = {}
@@ -1118,13 +1134,14 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		local layout = Theme.hlist(actions, 6)
 		layout.Wraps = true
 		local function actionBtn(text: string, i: number): TextButton
-			local b = Theme.button(text, "secondary", { Size = UDim2.new(1 / 3, -4, 0, 48), TextSize = 15, LayoutOrder = i, Parent = actions })
+			local b = Theme.button(text, "secondary", { Size = UDim2.new(0.5, -3, 0, 48), TextSize = 15, LayoutOrder = i, Parent = actions })
 			Theme.make("UISizeConstraint", { MinSize = Vector2.new(120, 44), Parent = b })
 			return b
 		end
 		local refillBtn = actionBtn("Remplir la vitrine", 1)
 		local storeBtn = actionBtn("Ranger la livraison", 2)
 		local cookBtn = actionBtn("Cuisiner", 3)
+		local cleanBtn = actionBtn("Nettoyer", 4) -- V1.5 : AssignMission(id, { type = "clean" })
 
 		local card: Card
 		card = {
@@ -1142,6 +1159,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 			refillBtn = refillBtn,
 			storeBtn = storeBtn,
 			cookBtn = cookBtn,
+			cleanBtn = cleanBtn,
 			data = nil,
 		}
 		local function nameOf(): string
@@ -1157,6 +1175,11 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		end)
 		Theme.onClick(cookBtn, function()
 			openChooser("cook", empId, nameOf())
+		end)
+		Theme.onClick(cleanBtn, function()
+			chooserEmployee = empId
+			assign({ type = "clean" })
+			chooserEmployee = nil
 		end)
 		return card
 	end
@@ -1294,6 +1317,9 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 				Theme.setEnabled(card.refillBtn, canGive)
 				Theme.setEnabled(card.storeBtn, canGive and anyToStore)
 				Theme.setEnabled(card.cookBtn, canGive and anyKit)
+				-- Nettoyer : inutile si la boutique est déjà propre (100 %) ; actif si la donnée manque.
+				local clean = s.cleanliness
+				Theme.setEnabled(card.cleanBtn, canGive and not (type(clean) == "number" and clean >= 99.5))
 			end
 		end
 		for empId, card in cards do
@@ -1312,19 +1338,46 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		end
 	end
 
+	-- ============ Onglets V1.5 : Traiteur, Boutique (améliorations), Papiers ============
+	-- Modules séparés ; ils reçoivent les constructeurs communs de la tablette.
+	local kit = {
+		ctx = ctx,
+		getState = function(): Theme.Snapshot?
+			return state
+		end,
+		makeScroll = makeScroll,
+		sectionHeader = sectionHeader,
+		shortQty = shortQty,
+		missionLabel = missionLabel,
+		queueMax = queueMax,
+	}
+	local cateringTab = TabCatering.new(makePage("catering"), kit)
+	local shopTab = TabUpgrades.new(makePage("shop"), kit)
+	local papersTab = TabPaperwork.new(makePage("papers"), kit)
+
 	-- ============ Onglets ============
 	local TABS = {
-		{ id = "stock", text = "Stock", size = 0.24 },
-		{ id = "team", text = "Équipe", size = 0.26 },
-		{ id = "prices", text = "Prix", size = 0.22 },
-		{ id = "accounts", text = "Comptes", size = 0.28 },
+		{ id = "stock", text = "Stock" },
+		{ id = "team", text = "Équipe" },
+		{ id = "catering", text = "Traiteur" },
+		{ id = "shop", text = "Boutique" },
+		{ id = "papers", text = "Papiers" },
+		{ id = "prices", text = "Prix" },
+		{ id = "accounts", text = "Comptes" },
 	}
+	local TAB_WIDTH = 100
 
 	local function refreshCurrent()
 		if currentTab == "stock" then
 			refreshStock()
 		elseif currentTab == "team" then
 			refreshTeam()
+		elseif currentTab == "catering" then
+			cateringTab.refresh()
+		elseif currentTab == "shop" then
+			shopTab.refresh()
+		elseif currentTab == "papers" then
+			papersTab.refresh()
 		elseif currentTab == "prices" then
 			refreshPrices()
 		else
@@ -1332,9 +1385,26 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 		end
 	end
 
+	-- Pastilles sur les onglets : offres traiteur en attente, papiers à faire.
+	local function refreshTabBadges()
+		local s = state
+		local offers = if s and type(s.catering) == "table" and type(s.catering.offers) == "table" then #s.catering.offers else 0
+		local cat = tabButtons["catering"]
+		if cat then
+			cat.Text = if offers > 0 then string.format("Traiteur (%d)", offers) else "Traiteur"
+		end
+		local pw = if s then s.paperwork else nil
+		local due = type(pw) == "table" and pw.available == true and pw.done ~= true
+		local pap = tabButtons["papers"]
+		if pap then
+			pap.Text = if due then "Papiers !" else "Papiers"
+		end
+	end
+
 	local function selectTab(id: string)
 		if id ~= currentTab then
 			closeChooser()
+			cateringTab.onHide()
 		end
 		currentTab = id
 		for tabId, btn in tabButtons do
@@ -1349,7 +1419,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 	for i, tab in TABS do
 		local btn = Theme.button(tab.text, "secondary", {
 			Name = tab.id,
-			Size = UDim2.new(tab.size, -5, 1, 0),
+			Size = UDim2.fromOffset(TAB_WIDTH, 44),
 			TextSize = 15,
 			LayoutOrder = i,
 			Parent = tabsRow,
@@ -1390,6 +1460,7 @@ function Tablet.new(gui: ScreenGui, ctx: Theme.Ctx): Tablet
 				drafts[id] = nil
 			end
 			table.clear(awaitingState)
+			refreshTabBadges()
 			if gui.Enabled then
 				refreshCurrent()
 			end

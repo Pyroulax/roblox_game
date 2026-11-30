@@ -21,6 +21,11 @@ local OrderService = require(Services.OrderService)
 local TimeService = require(Services.TimeService)
 local DisplayService = require(Services.DisplayService)
 local BarrelService = require(Services.BarrelService)
+local CleanlinessService = require(Services.CleanlinessService)
+local UpgradeService = require(Services.UpgradeService)
+local PaperworkService = require(Services.PaperworkService)
+local CateringService = require(Services.CateringService)
+local InspectionService = require(Services.InspectionService)
 local EmployeeService = require(Services.EmployeeService)
 
 DataService.Init()
@@ -30,6 +35,11 @@ OrderService.Init()
 TimeService.Init()
 DisplayService.Init()
 BarrelService.Init()
+CleanlinessService.Init()
+UpgradeService.Init()
+PaperworkService.Init()
+CateringService.Init()
+InspectionService.Init()
 EmployeeService.Init()
 
 -- Le changement de propriétaire (ou un Restart) vide la boutique.
@@ -81,6 +91,25 @@ bindAction("SetPrice", StockService.SetPrice)
 bindAction("Restart", EconomyService.Restart)
 bindAction("AssignMission", EmployeeService.AssignMission) -- V1.4
 bindAction("CancelMission", EmployeeService.CancelMission) -- V1.4
+bindAction("RespondCatering", CateringService.RespondCatering) -- V1.5
+bindAction("BuyUpgrade", UpgradeService.BuyUpgrade) -- V1.5
+bindAction("SubmitPaperwork", PaperworkService.SubmitPaperwork) -- V1.5
+
+-- V1.5 : GetPaperwork renvoie (true, { questions, month }) ou (false, message) : charge utile non textuelle.
+Net.Func("GetPaperwork").OnServerInvoke = function(player: Player)
+	if not RateLimit.Allow(player, "GetPaperwork", FUNCTION_RATE, FUNCTION_BURST) then
+		return false, "Trop de demandes, patiente un instant."
+	end
+	if not ShopState.IsOwner(player) then
+		return false, "Tu n'es pas le patron de ce commerce."
+	end
+	local ok, success, payload = pcall(PaperworkService.GetPaperwork, player)
+	if not ok then
+		warn("[Server] erreur dans GetPaperwork :", success)
+		return false, "Erreur du serveur."
+	end
+	return success == true, payload
+end
 
 Net.Func("GetState").OnServerInvoke = function(player: Player)
 	if not RateLimit.Allow(player, "GetState", FUNCTION_RATE, FUNCTION_BURST) then

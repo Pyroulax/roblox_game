@@ -17,6 +17,8 @@ Net.Events = {
 	"MonthReport", -- S->C : bilan de fin de mois
 	"GameOver", -- S->C : faillite
 	"ActionPlayed", -- S->C : action validée (animations) — voir docs/specs/V1_1_ANIMATIONS.md
+	"CustomerReview", -- S->C : avis d'un client servi { stars, name, comment } — V1.5
+	"InspectionReport", -- S->C : résultat d'inspection { faults = {string}, fine, reputation } — V1.5
 }
 
 Net.Functions = {
@@ -28,6 +30,10 @@ Net.Functions = {
 	"Restart", -- () -> ok, message (seulement en faillite)
 	"AssignMission", -- (employeeId, mission) -> ok, message — V1.4
 	"CancelMission", -- (employeeId, queueIndex) -> ok, message — V1.4
+	"RespondCatering", -- (offerId, accept: boolean) -> ok, message — V1.5
+	"BuyUpgrade", -- (upgradeId) -> ok, message — V1.5
+	"GetPaperwork", -- () -> ok, message|{ questions } — V1.5
+	"SubmitPaperwork", -- ({ [questionIndex]: choiceIndex }) -> ok, message — V1.5
 }
 
 local FOLDER_NAME = "Remotes"

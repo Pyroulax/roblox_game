@@ -80,6 +80,8 @@ local function makePiece(productId: string): Visual?
 	return Util.wrap(Util.part(Vector3.new(0.12, 0.035, 0.12), color), "Piece")
 end
 
+local payloadSpeed: number? = nil -- MiniGameStart.speed (V1.5), sinon GameConfig.MiniGames.ScaleSpeed
+
 local function run(job: Job, productId: string, targetQty: number)
 	Util.cancel("greet")
 	local t0 = os.clock()
@@ -440,7 +442,7 @@ local function run(job: Job, productId: string, targetQty: number)
 				return
 			end
 			acc = 0
-			shown = Util.triangle((os.clock() - t0) * cfg.ScaleSpeed) * maxW
+			shown = Util.triangle((os.clock() - t0) * (payloadSpeed or cfg.ScaleSpeed)) * maxW
 			screen.set(Util.weightText(shown), OK_COLOR)
 		end))
 	end
@@ -527,6 +529,8 @@ function Weigh.start(payload: { [string]: any })
 		return
 	end
 	local targetQty = if type(payload.targetQty) == "number" then payload.targetQty else 250
+	-- V1.5 : vitesse effective de l'aiguille envoyée par le serveur (amélioration « balance_2 »).
+	payloadSpeed = if type(payload.speed) == "number" and payload.speed > 0 then payload.speed else nil
 	Util.run("weigh", function(job)
 		run(job, productId :: string, targetQty)
 	end)

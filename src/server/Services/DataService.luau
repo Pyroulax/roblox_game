@@ -1,6 +1,7 @@
 --!strict
 -- DataService : persistance des données du commerce.
--- Schéma v2 : docs/specs/V1_GAMEPLAY.md §7 + docs/specs/V1_4_LOT_A.md §7 (migration v1 -> v2 incluse).
+-- Schéma v3 : docs/specs/V1_GAMEPLAY.md §7 + V1_4_LOT_A.md §7 + V1_5_LOT_B.md §9
+-- (migrations v1 -> v2 -> v3 incluses).
 -- Propriétaire : roblox-donnees-sauvegardes. Les autres agents demandent l'ajout de champs.
 --
 -- Stockage : DataStore "LEpiSeRit_Shop_v1", clé "shop_<UserId>".
@@ -33,6 +34,7 @@ export type MonthStats = {
 	customersServed: number,
 	customersLost: number,
 	waste: number,
+	inspectionFines: number, -- v3 : amendes d'inspection du mois (bilan mensuel)
 }
 
 export type Totals = {
@@ -44,6 +46,23 @@ export type Totals = {
 }
 
 export type EmployeeData = { level: number, xp: number }
+
+-- v3 : avis clients. recent = étoiles (1..5) dans l'ordre chronologique, le plus récent EN DERNIER,
+-- au plus Reviews.RecentCount ; total = somme de toutes les étoiles depuis le début ; count = nombre d'avis.
+export type Reviews = { recent: { number }, total: number, count: number }
+
+-- v3 : commande traiteur. id = entier >= 1 (unique, attribué depuis catering.nextId).
+export type CateringOrder = {
+	id: number,
+	name: string,
+	items: { [string]: number }, -- productId -> quantité (kg ou pièces), > 0
+	price: number,
+	deadlineDay: number,
+	deadlineMinute: number, -- minutes depuis minuit (0..1439)
+	status: string?, -- active uniquement : "todo" | "preparing" | "ready"
+}
+
+export type Catering = { offers: { CateringOrder }, active: { CateringOrder }, nextId: number }
 
 export type Data = {
 	version: number,
@@ -60,6 +79,12 @@ export type Data = {
 	month: MonthStats,
 	totals: Totals,
 	employees: { [string]: EmployeeData }, -- v2 : par id de GameConfig.Employees.Roster
+	cleanliness: number, -- v3 : 0..100
+	upgrades: { [string]: boolean }, -- v3 : { [upgradeId] = true }, ids de GameConfig.Upgrades
+	reviews: Reviews, -- v3
+	catering: Catering, -- v3
+	paperwork: { monthDone: number }, -- v3 : numéro du dernier mois dont les papiers sont faits (0 = aucun)
+	inspection: { lastMonth: number }, -- v3 : numéro du dernier mois inspecté (0 = aucun)
 }
 
 type Session = {
@@ -76,7 +101,7 @@ type Session = {
 
 local STORE_NAME = "LEpiSeRit_Shop_v1"
 local KEY_PREFIX = "shop_"
-local CURRENT_VERSION = 2
+local CURRENT_VERSION = 3
 
 local LOCK_EXPIRY = 300 -- s : un verrou plus vieux est considéré comme abandonné
 local LOCK_RETRIES = 3 -- tentatives si la sauvegarde est verrouillée par un autre serveur
@@ -292,24 +317,37 @@ function DataService.TakeFIFO(lots: { Lot }, qty: number): ({ Lot }, number)
 end
 
 -- Capacité de la vitrine pour un produit (kg ou pièces) ; 0 si produit inconnu.
-function DataService.DisplayCapacity(productId: string): number
+-- `upgrades` (optionnel, data.upgrades) : applique UpgradeEffects.vitrine_agrandie.displayCapacity (V1.5 §7).
+-- Produits à l'unité : capacité entière (arrondie à l'inférieur).
+function DataService.DisplayCapacity(productId: string, upgrades: { [string]: boolean }?): number
 	local p = Products.Get(productId)
 	if not p then
 		return 0
 	end
-	return if p.unit == "kg" then GameConfig.Display.CapacityKg else GameConfig.Display.CapacityPieces
+	local base = if p.unit == "kg" then GameConfig.Display.CapacityKg else GameConfig.Display.CapacityPieces
+	if upgrades and upgrades.vitrine_agrandie == true then
+		local effects = (GameConfig :: any).UpgradeEffects
+		local factor = effects and effects.vitrine_agrandie and effects.vitrine_agrandie.displayCapacity
+		if isFiniteNumber(factor) and factor > 0 then
+			base *= factor
+		end
+	end
+	if p.unit == "piece" then
+		base = math.floor(base + EPS)
+	end
+	return round6(base)
 end
 
 -- Transfère des lots de la réserve (stockLots) vers la vitrine (displayLots), FIFO, en conservant
 -- l'échéance des lots. Remplit jusqu'à `targetQty` (par défaut : la capacité), jamais au-delà de la capacité.
 -- Produits à l'unité : quantités entières. Renvoie la quantité transférée.
--- `data` doit avoir des tables `stockLots` et `displayLots` (schéma v2).
+-- `data` doit avoir des tables `stockLots` et `displayLots` ; `data.upgrades` (v3) est pris en compte.
 function DataService.FillDisplay(data: any, productId: string, targetQty: number?): number
 	local p = Products.Get(productId)
 	if not p then
 		return 0
 	end
-	local capacity = DataService.DisplayCapacity(productId)
+	local capacity = DataService.DisplayCapacity(productId, if type(data.upgrades) == "table" then data.upgrades else nil)
 	local target = math.min(if targetQty ~= nil then targetQty else capacity, capacity)
 	if p.unit == "piece" then
 		target = math.floor(target + EPS)
@@ -347,7 +385,28 @@ end
 local START_INGREDIENTS: { [string]: number } = { kit_lasagnes = 1, kit_tiramisu = 1 }
 
 local function newMonth(): MonthStats
-	return { revenue = 0, supplierCosts = 0, tips = 0, customersServed = 0, customersLost = 0, waste = 0 }
+	return {
+		revenue = 0,
+		supplierCosts = 0,
+		tips = 0,
+		customersServed = 0,
+		customersLost = 0,
+		waste = 0,
+		inspectionFines = 0,
+	}
+end
+
+local function newReviews(): Reviews
+	return { recent = {}, total = 0, count = 0 }
+end
+
+local function newCatering(): Catering
+	return { offers = {}, active = {}, nextId = 1 }
+end
+
+local function startCleanliness(): number
+	local c = (GameConfig :: any).Cleanliness
+	return if c and isFiniteNumber(c.Start) then math.clamp(c.Start, 0, 100) else 100
 end
 
 local function newTotals(): Totals
@@ -407,6 +466,12 @@ function DataService.NewDefault(): Data
 		month = newMonth(),
 		totals = newTotals(),
 		employees = newEmployees(),
+		cleanliness = startCleanliness(),
+		upgrades = {},
+		reviews = newReviews(),
+		catering = newCatering(),
+		paperwork = { monthDone = 0 },
+		inspection = { lastMonth = 0 },
 	}
 	fillAllDisplaysAtStart(data)
 	return data
@@ -476,11 +541,135 @@ forEachSupplyId(function(id)
 	table.insert(SUPPLY_IDS, id)
 end)
 
--- Construit une table propre à partir de données brutes (v2) : types, bornes, ids connus.
+-- v3 ----------------------------------------------------------------------------------
+
+local MAX_NAME_LENGTH = 100
+local MAX_CATERING_LIST = 20 -- anti-gonflement (bien au-dessus de MaxOffers / MaxActive)
+local CATERING_STATUS = { todo = true, preparing = true, ready = true }
+
+local UPGRADE_IDS: { [string]: boolean } = {}
+for _, u in ((GameConfig :: any).Upgrades or {}) :: { any } do
+	if type(u) == "table" and type(u.id) == "string" then
+		UPGRADE_IDS[u.id] = true
+	end
+end
+
+local function sanitizeUpgrades(raw: any): { [string]: boolean }
+	local out: { [string]: boolean } = {}
+	if type(raw) == "table" then
+		for id in UPGRADE_IDS do
+			if raw[id] == true then
+				out[id] = true
+			end
+		end
+	end
+	return out
+end
+
+local function sanitizeReviews(raw: any): Reviews
+	local src = if type(raw) == "table" then raw else {}
+	local reviewsCfg = (GameConfig :: any).Reviews
+	local maxRecent = if reviewsCfg and isFiniteNumber(reviewsCfg.RecentCount)
+		then math.max(0, math.floor(reviewsCfg.RecentCount))
+		else 20
+	local valid: { number } = {}
+	if type(src.recent) == "table" then
+		for _, s in src.recent do
+			if isFiniteNumber(s) then
+				table.insert(valid, math.clamp(math.floor(s + 0.5), 1, 5))
+			end
+		end
+	end
+	-- On garde les plus récents (fin de liste).
+	local recent: { number } = {}
+	for i = math.max(1, #valid - maxRecent + 1), #valid do
+		table.insert(recent, valid[i])
+	end
+	local count = int(src.count, 0, 0, COUNTER_LIMIT)
+	count = math.max(count, #recent)
+	local total = int(src.total, 0, 0, 5 * COUNTER_LIMIT)
+	-- Cohérence : chaque avis vaut entre 1 et 5 étoiles.
+	total = math.clamp(total, count, 5 * count)
+	return { recent = recent, total = total, count = count }
+end
+
+-- Renvoie une commande propre, ou nil si inutilisable (aucun article connu, champs manquants).
+local function sanitizeCateringOrder(raw: any, withStatus: boolean): CateringOrder?
+	if type(raw) ~= "table" then
+		return nil
+	end
+	if not isFiniteNumber(raw.id) or raw.id < 1 or raw.id ~= math.floor(raw.id) then
+		return nil
+	end
+	if type(raw.name) ~= "string" or #raw.name == 0 then
+		return nil
+	end
+	if type(raw.items) ~= "table" then
+		return nil
+	end
+	local items: { [string]: number } = {}
+	local any = false
+	for _, p in Products.List do
+		local q = raw.items[p.id]
+		if isFiniteNumber(q) and q > EPS then
+			items[p.id] = round6(math.min(q, QTY_LIMIT))
+			any = true
+		end
+	end
+	if not any then
+		return nil
+	end
+	local order: CateringOrder = {
+		id = math.min(raw.id, DAY_LIMIT * 100),
+		name = string.sub(raw.name, 1, MAX_NAME_LENGTH),
+		items = items,
+		price = num(raw.price, 0, 0, MONEY_LIMIT),
+		deadlineDay = int(raw.deadlineDay, 1, 1, DAY_LIMIT + 1000),
+		deadlineMinute = int(raw.deadlineMinute, 0, 0, 24 * 60 - 1),
+	}
+	if withStatus then
+		local status = if type(raw.status) == "string" and CATERING_STATUS[raw.status] then raw.status else "todo"
+		-- Une préparation interrompue (serveur arrêté) repart de zéro.
+		order.status = if status == "preparing" then "todo" else status
+	end
+	return order
+end
+
+local function sanitizeCatering(raw: any): Catering
+	local src = if type(raw) == "table" then raw else {}
+	local seen: { [number]: boolean } = {}
+	local maxId = 0
+	local function list(rawList: any, withStatus: boolean): { CateringOrder }
+		local out: { CateringOrder } = {}
+		if type(rawList) ~= "table" then
+			return out
+		end
+		for _, r in rawList do
+			if #out >= MAX_CATERING_LIST then
+				break
+			end
+			local order = sanitizeCateringOrder(r, withStatus)
+			if order and not seen[order.id] then
+				seen[order.id] = true
+				maxId = math.max(maxId, order.id)
+				table.insert(out, order)
+			end
+		end
+		return out
+	end
+	-- Les commandes acceptées passent d'abord : en cas d'id en double, elles l'emportent sur une offre.
+	local active = list(src.active, true)
+	local offers = list(src.offers, false)
+	local nextId = int(src.nextId, 1, 1, DAY_LIMIT * 100 + 1)
+	return { offers = offers, active = active, nextId = math.max(nextId, maxId + 1) }
+end
+
+-- Construit une table propre à partir de données brutes (v3) : types, bornes, ids connus.
 -- Ne modifie pas `raw`. Les champs inconnus sont ignorés.
 local function sanitize(raw: any): Data
 	local src = if type(raw) == "table" then raw else {}
 	local economy = GameConfig.Economy
+	local upgrades = sanitizeUpgrades(src.upgrades)
 
 	local rawPrices = if type(src.prices) == "table" then src.prices else {}
 	local rawPending = if type(src.pendingDeliveries) == "table" then src.pendingDeliveries else {}
@@ -498,7 +687,7 @@ local function sanitize(raw: any): Data
 		-- Vitrine au-delà de la capacité (capacité réduite dans la config...) : l'excédent,
 		-- pris sur les lots les plus récents, retourne en réserve (aucune perte).
 		local display = displayLots[p.id]
-		local excess = round6(DataService.LotsTotal(display) - DataService.DisplayCapacity(p.id))
+		local excess = round6(DataService.LotsTotal(display) - DataService.DisplayCapacity(p.id, upgrades))
 		while excess > EPS and #display > 0 do
 			local lot = display[#display]
 			local part = math.min(lot.qty, excess)
@@ -541,6 +730,16 @@ local function sanitize(raw: any): Data
 		month = sanitizeCounters(src.month, newMonth() :: any, MONTH_INT) :: any,
 		totals = sanitizeCounters(src.totals, newTotals() :: any, TOTALS_INT) :: any,
 		employees = employees,
+		cleanliness = num(src.cleanliness, startCleanliness(), 0, 100),
+		upgrades = upgrades,
+		reviews = sanitizeReviews(src.reviews),
+		catering = sanitizeCatering(src.catering),
+		paperwork = {
+			monthDone = int(if type(src.paperwork) == "table" then src.paperwork.monthDone else nil, 0, 0, DAY_LIMIT),
+		},
+		inspection = {
+			lastMonth = int(if type(src.inspection) == "table" then src.inspection.lastMonth else nil, 0, 0, DAY_LIMIT),
+		},
 	}
 end
 
@@ -560,6 +759,20 @@ MIGRATIONS[1] = function(raw: any): any
 	out.ingredientLots = sanitizeLotMap(nil, INGREDIENT_IDS)
 	out.employees = newEmployees()
 	fillAllDisplaysAtStart(out)
+	return out
+end
+
+-- v2 -> v3 (spec V1.5 §9) : nouvelles tables aux valeurs par défaut. Les compteurs du mois pour les
+-- papiers réutilisent month.revenue / month.customersServed / month.supplierCosts (déjà en v1) ;
+-- month.inspectionFines (nouveau) vaut 0 s'il est absent (rempli par sanitize).
+MIGRATIONS[2] = function(raw: any): any
+	local out = table.clone(raw)
+	out.cleanliness = startCleanliness()
+	out.upgrades = {}
+	out.reviews = newReviews()
+	out.catering = newCatering()
+	out.paperwork = { monthDone = 0 }
+	out.inspection = { lastMonth = 0 }
 	return out
 end
 

@@ -1,5 +1,5 @@
 --!strict
--- Client de L'Epi Se Rit (V1.3) : construit l'interface et la relie au contrat réseau (src/shared/Net.luau).
+-- Client de L'Epi Se Rit (V1.5) : construit l'interface et la relie au contrat réseau (src/shared/Net.luau).
 -- Le client affiche l'état reçu du serveur et envoie des demandes ; il ne décide jamais d'un résultat.
 
 local ContextActionService = game:GetService("ContextActionService")
@@ -51,8 +51,24 @@ local function request(name: string, ...: any): (boolean, string)
 	return success, text
 end
 
+-- Appelle une RemoteFunction et renvoie sa réponse brute (ok, données) sans toast automatique
+-- (ex. GetPaperwork renvoie une table de questions). Le toast d'erreur est affiché si le message est un texte.
+local function invoke(name: string, ...: any): (boolean, any)
+	local remote = Net.Func(name)
+	local called, ok, data = pcall(remote.InvokeServer, remote, ...)
+	if not called then
+		toasts.show("Le serveur ne répond pas. Réessaie.", "error")
+		return false, nil
+	end
+	if ok ~= true and type(data) == "string" and data ~= "" then
+		toasts.show(data, "error")
+	end
+	return ok == true, data
+end
+
 local ctx = {
 	request = request,
+	invoke = invoke,
 	toast = toasts.show,
 	getState = function()
 		return state
@@ -288,6 +304,28 @@ Net.Event("MonthReport").OnClientEvent:Connect(function(data: any)
 end)
 Net.Event("GameOver").OnClientEvent:Connect(function(data: any)
 	reports.pushGameOver(data)
+end)
+
+-- V1.5 : avis client (toast étoilé) et rapport d'inspection (fenêtre). Connectés à part pour ne jamais
+-- bloquer le démarrage si un serveur plus ancien n'a pas encore créé ces remotes.
+task.spawn(function()
+	Net.Event("CustomerReview").OnClientEvent:Connect(function(data: any)
+		if type(data) ~= "table" then
+			return
+		end
+		local stars = math.clamp(math.floor(Theme.num(data.stars, 0) + 0.5), 0, 5)
+		local who = if type(data.name) == "string" and data.name ~= "" then data.name else "Un client"
+		local comment = if type(data.comment) == "string" and data.comment ~= "" then " : « " .. data.comment .. " »" else ""
+		toasts.show(
+			string.format("%s  %s%s", Theme.stars(stars), who, comment),
+			if stars >= 4 then "success" elseif stars <= 2 then "warning" else "info"
+		)
+	end)
+end)
+task.spawn(function()
+	Net.Event("InspectionReport").OnClientEvent:Connect(function(data: any)
+		reports.pushInspection(data)
+	end)
 end)
 
 -- État initial : on ne l'applique que si aucun StateChanged plus récent n'est arrivé entre-temps.

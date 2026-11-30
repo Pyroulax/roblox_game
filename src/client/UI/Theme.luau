@@ -15,6 +15,7 @@ export type Ctx = {
 	toast: (text: string, kind: string?) -> (),
 	getState: () -> Snapshot?,
 	sendMiniGameResult: (token: string, value: any) -> (),
+	invoke: ((name: string, ...any) -> (boolean, any))?, -- V1.5 : réponse brute (ex. GetPaperwork)
 }
 
 Theme.Colors = {
@@ -39,6 +40,36 @@ Theme.Font = {
 }
 
 Theme.TouchSize = 44 -- taille tactile minimale (px)
+
+-- Étoiles d'avis : 4 -> "★★★★☆".
+function Theme.stars(n: number): string
+	local k = math.clamp(math.floor(n + 0.5), 0, 5)
+	return string.rep("★", k) .. string.rep("☆", 5 - k)
+end
+
+-- Nombre décimal à la française : 4.25 -> "4,3" (1 décimale).
+function Theme.dec1(v: number): string
+	return (string.format("%.1f", v):gsub("%.", ","))
+end
+
+-- Échéance relative à aujourd'hui : "aujourd'hui 12h", "demain 18h", "jour 7 à 12h".
+function Theme.deadlineText(day: number?, minute: number?, today: number?): string
+	local hour = if type(minute) == "number" then Theme.hourText(minute) else nil
+	local dayText: string
+	if type(day) ~= "number" then
+		dayText = ""
+	elseif type(today) == "number" and day == today then
+		dayText = "aujourd'hui"
+	elseif type(today) == "number" and day == today + 1 then
+		dayText = "demain"
+	else
+		dayText = string.format("jour %d", day)
+	end
+	if hour and dayText ~= "" then
+		return (if dayText:sub(1, 4) == "jour" then dayText .. " à " else dayText .. " ") .. hour
+	end
+	return if hour then hour else dayText
+end
 
 -- Crée une instance avec ses propriétés ; Parent est appliqué en dernier.
 function Theme.make(className: string, props: { [string]: any }?, children: { Instance }?): any

@@ -36,6 +36,10 @@ local function shortMission(m: any): string
 		return "rangement"
 	elseif m.type == "cook" then
 		return "cuisine " .. nameOf(m.recipe)
+	elseif m.type == "clean" then
+		return "ménage"
+	elseif m.type == "catering" then
+		return "traiteur"
 	end
 	return if type(m.label) == "string" then m.label else tostring(m.type)
 end
@@ -162,6 +166,17 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 	})
 	Theme.round(repFill)
 	local _, waitLabel = chip(chipsRow, "Waiting", 6)
+	-- V1.5 : propreté (%), note moyenne des avis (★), badge « Papiers à faire ». Masqués si la donnée manque.
+	local cleanChip, cleanLabel = chip(chipsRow, "Cleanliness", 7)
+	cleanChip.Visible = false
+	local ratingChip, ratingLabel = chip(chipsRow, "Rating", 8)
+	ratingChip.Visible = false
+	local paperChip, paperLabel = chip(chipsRow, "Paperwork", 9)
+	paperChip.Visible = false
+	paperChip.BackgroundColor3 = C.Warning
+	paperChip.BackgroundTransparency = 0
+	paperLabel.TextColor3 = C.Black
+	paperLabel.Text = "Papiers à faire"
 
 	-- Horaires du jour (openRanges du snapshot), sous les pastilles.
 	local scheduleLabel = Theme.label({
@@ -248,6 +263,12 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 	})
 	Theme.corner(missionsLabel, 8)
 	Theme.padding(missionsLabel, 6, 8)
+
+	-- V1.5 : commandes traiteur à livrer (« Traiteur : 1 commande pour demain 12h »).
+	local cateringLabel = missionsLabel:Clone()
+	cateringLabel.Name = "Catering"
+	cateringLabel.LayoutOrder = -1
+	cateringLabel.Parent = actions
 
 	local keyO = if kb then " (O)" else ""
 	local openBtn = Theme.button("Ouvrir la boutique" .. keyO, "primary", { Name = "OpenShop", LayoutOrder = 1, Visible = false, Parent = actions })
@@ -347,6 +368,70 @@ function Hud.new(gui: ScreenGui, ctx: Theme.Ctx, handlers: Handlers): Hud
 		end
 		missionsLabel.Visible = #lines > 0
 		missionsLabel.Text = table.concat(lines, "\n")
+
+		-- Propreté
+		if type(s.cleanliness) == "number" then
+			local cl = math.clamp(s.cleanliness, 0, 100)
+			local cfgClean = if type(GameConfig.Cleanliness) == "table" then GameConfig.Cleanliness else {}
+			local dirty = Theme.num(cfgClean.DirtyThreshold, 50)
+			local veryDirty = Theme.num(cfgClean.VeryDirtyThreshold, 25)
+			cleanChip.Visible = true
+			cleanLabel.Text = string.format("Propreté %d %%", math.floor(cl + 0.5))
+			cleanLabel.TextColor3 = if cl < veryDirty then C.Danger elseif cl < dirty then C.Warning else C.OffWhite
+		else
+			cleanChip.Visible = false
+		end
+
+		-- Note moyenne des avis
+		local rating = s.rating
+		if type(rating) == "table" and Theme.num(rating.count, 0) > 0 then
+			ratingChip.Visible = true
+			ratingLabel.Text = string.format(
+				'<font color="%s">★</font> %s <font color="%s" size="14">(%d)</font>',
+				Theme.hex(C.Warning),
+				Theme.dec1(Theme.num(rating.average, 0)),
+				Theme.hex(C.Inox),
+				math.floor(Theme.num(rating.count, 0))
+			)
+		else
+			ratingChip.Visible = false
+		end
+
+		-- Papiers du mois
+		local pw = s.paperwork
+		paperChip.Visible = type(pw) == "table" and pw.available == true and pw.done ~= true and phase ~= "Faillite"
+
+		-- Traiteur : commandes acceptées, prochaine échéance
+		local catering = s.catering
+		local active = if type(catering) == "table" and type(catering.active) == "table" then catering.active else {}
+		local nextDay, nextMinute, readyCount = math.huge, math.huge, 0
+		for _, o in active do
+			if type(o) == "table" then
+				local d, m = Theme.num(o.deadlineDay, math.huge), Theme.num(o.deadlineMinute, 0)
+				if d < nextDay or (d == nextDay and m < nextMinute) then
+					nextDay, nextMinute = d, m
+				end
+				if o.status == "ready" then
+					readyCount += 1
+				end
+			end
+		end
+		local offers = if type(catering) == "table" and type(catering.offers) == "table" then #catering.offers else 0
+		local parts = {}
+		if #active > 0 then
+			table.insert(parts, string.format(
+				"Traiteur : %d commande%s, prochaine %s%s",
+				#active,
+				if #active > 1 then "s" else "",
+				Theme.deadlineText(if nextDay < math.huge then nextDay else nil, nextMinute, Theme.num(s.day, 0)),
+				if readyCount > 0 then string.format(' <font color="%s">(%d prête%s)</font>', Theme.hex(C.Anis), readyCount, if readyCount > 1 then "s" else "") else ""
+			))
+		end
+		if offers > 0 then
+			table.insert(parts, string.format('<font color="%s">%d offre%s traiteur à étudier (tablette)</font>', Theme.hex(C.Warning), offers, if offers > 1 then "s" else ""))
+		end
+		cateringLabel.Visible = #parts > 0
+		cateringLabel.Text = table.concat(parts, "\n")
 
 		openBtn.Visible = phase == "Preparation" or phase == "Pause"
 		nextBtn.Visible = phase == "Bilan"

@@ -16,6 +16,7 @@ local StockService = require(script.Parent.StockService)
 local EconomyService = require(script.Parent.EconomyService)
 local CustomerService = require(script.Parent.CustomerService)
 local RateLimit = require(script.Parent.RateLimit)
+local CleanlinessService = require(script.Parent.CleanlinessService)
 
 type Customer = CustomerService.Customer
 
@@ -352,6 +353,8 @@ local function buildPayload(order: Order): { [string]: any }
 	local held = heldLine(order)
 	return {
 		customerName = order.customer.name,
+		customerType = order.customer.customerType, -- V1.5 : "normal" | "presse" | "bavard" | "regular"
+		customerLabel = order.customer.typeLabel, -- « Pressé », « Bavard », « Habitué » ou ""
 		customer = order.customer.model.Name,
 		status = if stage == "ReadyToPay" then "ReadyToPay" else "Preparation",
 		stage = stage,
@@ -469,19 +472,25 @@ end
 
 -- Satisfaction -------------------------------------------------------------------------
 
+-- V1.5 §7 : paramètres effectifs des mini-jeux (améliorations), envoyés dans MiniGameStart.
+local function scaleTolerance(): number
+	return math.min(0.45, MG.ScaleTolerance * ShopState.UpgradeFactor("scaleTolerance"))
+end
+
 local function weighScore(actual: number, target: number): number
 	if target <= 0 then
 		return 1
 	end
+	local tol = scaleTolerance()
 	local dev = math.abs(actual - target) / target
-	if dev <= MG.ScaleTolerance then
+	if dev <= tol then
 		return 1
 	end
-	local span = 0.5 - MG.ScaleTolerance
+	local span = 0.5 - tol
 	if span <= 0 then
 		return 0
 	end
-	return math.clamp(1 - (dev - MG.ScaleTolerance) / span, 0, 1)
+	return math.clamp(1 - (dev - tol) / span, 0, 1)
 end
 
 local function lineSatisfaction(line: Line): number
@@ -511,16 +520,6 @@ local function orderSatisfaction(order: Order): number
 	end
 	local avg = sum / #order.lines
 	return math.clamp(avg * (0.5 + 0.5 * CustomerService.PatienceFraction(order.customer)), 0, 1)
-end
-
-local function applyReputation(satisfaction: number)
-	if satisfaction >= 0.8 then
-		EconomyService.AddReputation(REP.HappyGain)
-	elseif satisfaction < 0.4 then
-		EconomyService.AddReputation(-REP.BadServiceLoss)
-	else
-		EconomyService.AddReputation(REP.NeutralGain)
-	end
 end
 
 -- Étapes -------------------------------------------------------------------------------
@@ -715,10 +714,14 @@ local function onStationTriggered(player: Player, stationName: string)
 			if step == "slice" then
 				startMiniGame(player, stationName, "slice", index, {
 					productId = p.id, productName = p.name, unit = p.unit,
+					targetWidth = math.min(0.9, MG.SliceTargetWidth * ShopState.UpgradeFactor("sliceTargetWidth")),
+					speed = MG.SliceCursorSpeed,
 				})
 			else
 				startMiniGame(player, stationName, "weigh", index, {
 					productId = p.id, productName = p.name, unit = p.unit, targetQty = held.qty,
+					tolerance = scaleTolerance(),
+					speed = MG.ScaleSpeed * ShopState.UpgradeFactor("scaleSpeed"),
 				})
 			end
 		else
@@ -766,12 +769,71 @@ local function onStationTriggered(player: Player, stationName: string)
 	end
 end
 
+-- Avis client (V1.5 §2) ------------------------------------------------------------------
+
+local REVIEW_COMMENTS: { [number]: { string } } = {
+	[1] = { "Très déçu.", "Plus jamais !", "Service catastrophique." },
+	[2] = { "Pas terrible.", "Peut mieux faire.", "Bof, bof..." },
+	[3] = { "Correct.", "Pas mal.", "Service honnête." },
+	[4] = { "Très bien !", "Bons produits.", "Je reviendrai." },
+	[5] = { "Parfait, merci !", "Excellent, comme en Italie !", "Un régal, bravo !" },
+}
+local reviewRng = Random.new()
+
+local function starsFor(satisfaction: number): number
+	local RV = (GameConfig :: any).Reviews
+	local stars = 1
+	for _, threshold in RV.StarThresholds do
+		if satisfaction >= threshold then
+			stars += 1
+		end
+	end
+	if CleanlinessService.Get() < (GameConfig :: any).Cleanliness.VeryDirtyThreshold then
+		stars -= 1
+	end
+	return math.clamp(stars, 1, 5)
+end
+
+local function postReview(order: Order, satisfaction: number)
+	local RV = (GameConfig :: any).Reviews
+	local stars = starsFor(satisfaction)
+	local data = ShopState.data
+	if data then
+		local d = data :: any
+		d.reviews = d.reviews or { recent = {}, total = 0, count = 0 }
+		table.insert(d.reviews.recent, stars)
+		while #d.reviews.recent > RV.RecentCount do
+			table.remove(d.reviews.recent, 1)
+		end
+		d.reviews.total = (d.reviews.total or 0) + stars
+		d.reviews.count = (d.reviews.count or 0) + 1
+	end
+	local delta = RV.ReputationPerStar[stars] or 0
+	if delta ~= 0 then
+		EconomyService.AddReputation(delta) -- gains × décoration, ÷ 2 si sale (EconomyService)
+	end
+	local list = REVIEW_COMMENTS[stars]
+	local customer = order.customer
+	ShopState.FireOwner("CustomerReview", {
+		stars = stars,
+		name = customer.name,
+		comment = list[reviewRng:NextInteger(1, #list)],
+		customer = customer.model.Name,
+		customerType = customer.customerType,
+	})
+	ShopState.MarkDirty()
+end
+
 local function finishPayment(order: Order)
 	local total = lineTotal(order)
 	local satisfaction = orderSatisfaction(order)
-	local tip = ShopState.Round(total * GameConfig.Economy.MaxTipFraction * math.max(0, (satisfaction - 0.6) / 0.4), 2)
+	local customer0 = order.customer
+	-- V1.5 : pourboire × type de client (habitué compris) × machine à café
+	local tipFactor = (customer0.tipFactor or 1) * ShopState.UpgradeFactor("tip")
+	local tip = ShopState.Round(total * GameConfig.Economy.MaxTipFraction * math.max(0, (satisfaction - 0.6) / 0.4) * tipFactor, 2)
 	EconomyService.RecordSale(total, tip)
-	applyReputation(satisfaction)
+	postReview(order, satisfaction) -- V1.5 §2 : étoiles, réputation par étoile, CustomerReview
+	CleanlinessService.OnCustomerServed() -- V1.5 §3
 	local text = "Encaissé : " .. Format.Money(total)
 	if tip > 0 then
 		text ..= " (+ " .. Format.Money(tip) .. " de pourboire)"
@@ -926,6 +988,7 @@ local function onMiniGameResult(player: Player, token: any, value: any)
 			accuracy = line.sliceScore,
 			station = p.station,
 		}
+		CleanlinessService.OnSlice() -- V1.5 §3
 		local pct = math.floor((line.sliceScore :: number) * 100 + 0.5)
 		ShopState.Notify(player, "Tranché : précision " .. pct .. " %", pct >= 70 and "success" or "info")
 	elseif p.kind == "weigh" then

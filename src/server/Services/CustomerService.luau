@@ -102,6 +102,11 @@ export type Customer = {
 	waveTrack: AnimationTrack?,
 	toTpe: boolean, -- V1.3 : en route vers le TPE ou en train de payer
 	card: Instance?, -- V1.3 : sa carte bancaire (clone soudé à la main, puis dans la fente)
+	-- V1.5 §2 : profil du client
+	customerType: string, -- "normal" | "presse" | "bavard" | "regular"
+	typeLabel: string, -- « Pressé », « Bavard », « Habitué » ou ""
+	tipFactor: number,
+	regularId: string?,
 }
 
 local CustomerService = {}
@@ -153,12 +158,18 @@ local function randomQty(p: Products.Product): number
 end
 
 -- Retourne les lignes de commande, ou nil + raison ("stock" | "prix").
-local function generateOrder(): ({ OrderLine }?, string?)
+-- favorite (V1.5 §2, habitué) : une ligne de ce produit d'abord, s'il est en vitrine.
+local function generateOrder(favorite: string?): ({ OrderLine }?, string?)
 	local candidates: { { p: Products.Product, w: number } } = {}
 	local inStock = 0
+	local favLine: OrderLine? = nil
+	local fav = favorite and Products.Get(favorite)
+	if fav and maxOrderQty(fav) >= fav.orderMin then
+		favLine = { productId = fav.id, qty = randomQty(fav) }
+	end
 	for _, p in Products.List do
 		-- V1.4 §2 : seuls les produits en vitrine (en quantité suffisante) peuvent être commandés.
-		if maxOrderQty(p) >= p.orderMin then
+		if maxOrderQty(p) >= p.orderMin and not (favLine and p.id == favLine.productId) then
 			inStock += 1
 			local w = productWeight(p)
 			if w > 0 then
@@ -166,12 +177,15 @@ local function generateOrder(): ({ OrderLine }?, string?)
 			end
 		end
 	end
-	if inStock == 0 then
+	if inStock == 0 and not favLine then
 		return nil, "stock"
 	end
 	-- Chaque produit en stock est retenu avec sa probabilité (prix) ; au moins une ligne si possible.
-	local count = math.min(rng:NextInteger(CFG.ItemsMin, CFG.ItemsMax), #candidates)
 	local lines: { OrderLine } = {}
+	if favLine then
+		table.insert(lines, favLine)
+	end
+	local count = math.min(rng:NextInteger(CFG.ItemsMin, CFG.ItemsMax) - #lines, #candidates)
 	for _ = 1, count do
 		local sum = 0
 		for _, c in candidates do
@@ -250,7 +264,8 @@ local function buildBubble(c: Customer)
 	layout.Parent = frame
 
 	local inner = height - padStuds * 2
-	makeLabel(frame, c.name, COLOR_ANIS, true, rowStuds / inner, 0)
+	local title = if c.typeLabel ~= "" and c.customerType ~= "regular" then c.name .. " · " .. c.typeLabel else c.name
+	makeLabel(frame, title, COLOR_ANIS, true, rowStuds / inner, 0)
 	c.lineLabels = {}
 	for i, line in c.lines do
 		local p = Products.Get(line.productId) :: Products.Product
@@ -996,9 +1011,55 @@ local function setupAnimations(c: Customer, model: Model, humanoid: Humanoid): R
 	end)
 end
 
+-- Profil d'un nouveau client (V1.5 §2) : habitué (pas deux fois le même jour) ou type tiré au poids.
+local regularsToday: { [string]: boolean } = {}
+
+type Profile = {
+	customerType: string,
+	label: string,
+	patience: number,
+	tip: number,
+	name: string?,
+	favorite: string?,
+	regularId: string?,
+}
+
+local function chooseProfile(): Profile
+	local LB = GameConfig :: any
+	local regulars = LB.Regulars
+	if rng:NextNumber() < regulars.Chance then
+		local free = {}
+		for _, r in regulars.List do
+			if not regularsToday[r.id] then
+				table.insert(free, r)
+			end
+		end
+		if #free > 0 then
+			local r = free[rng:NextInteger(1, #free)]
+			return {
+				customerType = "regular", label = "Habitué", patience = 1, tip = regulars.TipBonus,
+				name = r.name, favorite = r.favorite, regularId = r.id,
+			}
+		end
+	end
+	local total = 0
+	for _, t in LB.CustomerTypes do
+		total += math.max(0, t.weight)
+	end
+	local roll = rng:NextNumber() * total
+	for id, t in LB.CustomerTypes do
+		roll -= math.max(0, t.weight)
+		if roll <= 0 then
+			return { customerType = id, label = t.label or "", patience = t.patience, tip = t.tip }
+		end
+	end
+	return { customerType = "normal", label = "", patience = 1, tip = 1 }
+end
+
 local function spawnCustomer()
 	local owner = ShopState.owner
-	local lines, reason = generateOrder()
+	local profile = chooseProfile()
+	local lines, reason = generateOrder(profile.favorite)
 	if not lines then
 		EconomyService.RecordLost()
 		if reason == "stock" then
@@ -1051,8 +1112,12 @@ local function spawnCustomer()
 	end
 
 	nextId += 1
-	local name = pick(FIRST_NAMES)
-	model.Name = "Client_" .. nextId .. "_" .. name
+	local name = profile.name or pick(FIRST_NAMES)
+	if profile.regularId then
+		regularsToday[profile.regularId] = true
+	end
+	model.Name = "Client_" .. nextId .. "_" .. (name:gsub("[^%w]", ""))
+	local patience = CFG.Patience * profile.patience * ShopState.UpgradeFactor("patience")
 	humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
 	humanoid.WalkSpeed = CFG.WalkSpeed
 	humanoid.BreakJointsOnDeath = false
@@ -1071,8 +1136,8 @@ local function spawnCustomer()
 		humanoid = humanoid,
 		root = root,
 		lines = lines,
-		patience = CFG.Patience,
-		maxPatience = CFG.Patience,
+		patience = patience,
+		maxPatience = patience,
 		state = "Arriving",
 		slot = nil,
 		prompt = nil,
@@ -1086,6 +1151,10 @@ local function spawnCustomer()
 		waveTrack = nil,
 		toTpe = false,
 		card = nil,
+		customerType = profile.customerType,
+		typeLabel = profile.label,
+		tipFactor = profile.tip,
+		regularId = profile.regularId,
 	}
 
 	local firstSlot = QUEUE_SLOTS[1]
@@ -1179,6 +1248,9 @@ function CustomerService.Init()
 	end
 
 	ShopState.PhaseChanged:Connect(function(phase: string)
+		if phase == "Preparation" then
+			table.clear(regularsToday) -- nouveau jour : les habitués peuvent revenir
+		end
 		if phase == "Ouvert" then
 			nextSpawnIn = FIRST_SPAWN_DELAY
 		elseif phase ~= "Fermeture" then

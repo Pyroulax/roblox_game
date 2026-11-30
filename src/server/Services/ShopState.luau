@@ -103,9 +103,35 @@ local function lotsTotal(lots: { Lot }?): number
 end
 ShopState.LotsTotal = lotsTotal
 
--- Capacité de vitrine d'un produit (V1.4 §2), en unités de stock (kg ou pièces).
+-- Améliorations (V1.5 §7) ----------------------------------------------------------------
+
+function ShopState.HasUpgrade(id: string): boolean
+	local data = ShopState.data
+	local ups = data and (data :: any).upgrades
+	return type(ups) == "table" and ups[id] == true
+end
+
+-- Produit des facteurs `key` des améliorations possédées (GameConfig.UpgradeEffects) ; 1 sans effet.
+function ShopState.UpgradeFactor(key: string): number
+	local data = ShopState.data
+	local ups = data and (data :: any).upgrades
+	local factor = 1
+	if type(ups) == "table" then
+		for id, owned in ups do
+			local fx = owned == true and (GameConfig :: any).UpgradeEffects[id]
+			if type(fx) == "table" and type(fx[key]) == "number" then
+				factor *= fx[key]
+			end
+		end
+	end
+	return factor
+end
+
+-- Capacité de vitrine d'un produit (V1.4 §2, × vitrine agrandie V1.5), en unités de stock (kg ou pièces).
 function ShopState.DisplayCapacity(p: Products.Product): number
-	return if p.unit == "kg" then GameConfig.Display.CapacityKg else GameConfig.Display.CapacityPieces
+	local base = if p.unit == "kg" then GameConfig.Display.CapacityKg else GameConfig.Display.CapacityPieces
+	local cap = base * ShopState.UpgradeFactor("displayCapacity")
+	return if p.unit == "kg" then cap else math.floor(cap + 1e-6)
 end
 
 -- Transfère `qty` d'une liste de lots vers une autre en FIFO, en gardant l'échéance d'origine.
@@ -166,6 +192,45 @@ local function sanitizeData(data: Data)
 			data.toStoreLots[id] = nil
 		end
 	end
+
+	-- V1.5 (schéma v3, DataService) : repli si un champ manque.
+	local d = data :: any
+	local LB = GameConfig :: any
+	d.cleanliness = if type(d.cleanliness) == "number" then math.clamp(d.cleanliness, 0, 100) else LB.Cleanliness.Start
+	local ups = {}
+	if type(d.upgrades) == "table" then
+		for _, u in LB.Upgrades do
+			if d.upgrades[u.id] == true then
+				ups[u.id] = true
+			end
+		end
+	end
+	d.upgrades = ups
+	if type(d.reviews) ~= "table" then
+		d.reviews = { recent = {}, total = 0, count = 0 }
+	end
+	d.reviews.recent = if type(d.reviews.recent) == "table" then d.reviews.recent else {}
+	d.reviews.total = tonumber(d.reviews.total) or 0
+	d.reviews.count = tonumber(d.reviews.count) or 0
+	if type(d.catering) ~= "table" then
+		d.catering = { offers = {}, active = {}, nextId = 1 }
+	end
+	d.catering.offers = if type(d.catering.offers) == "table" then d.catering.offers else {}
+	d.catering.active = if type(d.catering.active) == "table" then d.catering.active else {}
+	d.catering.nextId = tonumber(d.catering.nextId) or 1
+	if type(d.paperwork) ~= "table" then
+		d.paperwork = { monthDone = 0 }
+	end
+	d.paperwork.monthDone = tonumber(d.paperwork.monthDone) or 0
+	if type(d.inspection) ~= "table" then
+		d.inspection = { lastMonth = 0 }
+	end
+	d.inspection.lastMonth = tonumber(d.inspection.lastMonth) or 0
+	if type(d.month) == "table" then
+		d.month.inspectionFines = tonumber(d.month.inspectionFines) or 0
+		d.month.paperworkFines = tonumber(d.month.paperworkFines) or 0
+		d.month.cateringRevenue = tonumber(d.month.cateringRevenue) or 0
+	end
 end
 
 function ShopState.Init()
@@ -179,7 +244,7 @@ function ShopState.Init()
 		runtime.Name = "Runtime"
 		runtime.Parent = workspace
 	end
-	for _, sub in { "Stations", "Customers", "Display", "Employees" } do
+	for _, sub in { "Stations", "Customers", "Display", "Employees", "Dirt", "Decor", "Catering", "Visitors" } do
 		if not runtime:FindFirstChild(sub) then
 			local f = Instance.new("Folder")
 			f.Name = sub
@@ -514,7 +579,20 @@ function ShopState.BuildSnapshot(): { [string]: any }?
 			customersServed = m.customersServed,
 			customersLost = m.customersLost,
 			waste = round(m.waste, 2),
+			-- V1.5
+			inspectionFines = round((m :: any).inspectionFines or 0, 2),
+			paperworkFines = round((m :: any).paperworkFines or 0, 2),
+			cateringRevenue = round((m :: any).cateringRevenue or 0, 2),
 		},
+		-- V1.5 (Lot B) : note, propreté, papiers, traiteur, améliorations
+		rating = ShopState.Rating(),
+		cleanliness = round((data :: any).cleanliness or 100, 1),
+		paperwork = {
+			available = ShopState.PaperworkAvailable(),
+			done = ShopState.PaperworkDone(),
+		},
+		catering = ShopState.CateringView(),
+		upgrades = table.clone((data :: any).upgrades or {}),
 		-- V1.4 : vitrine, cartons, ingrédients, employés
 		display = display,
 		displayCapacity = displayCapacity,
@@ -524,6 +602,70 @@ function ShopState.BuildSnapshot(): { [string]: any }?
 		waitingCustomers = ShopState.waitingCustomers,
 		persistence = ShopState.persistence,
 	}
+end
+
+-- V1.5 : vues partagées (snapshot) ------------------------------------------------------
+
+-- Note moyenne des derniers avis (Reviews.RecentCount).
+function ShopState.Rating(): { average: number, count: number }
+	local data = ShopState.data
+	local reviews = data and (data :: any).reviews
+	if type(reviews) ~= "table" or type(reviews.recent) ~= "table" or #reviews.recent == 0 then
+		return { average = 0, count = if type(reviews) == "table" then (reviews.count or 0) else 0 }
+	end
+	local sum = 0
+	for _, s in reviews.recent do
+		sum += tonumber(s) or 0
+	end
+	return { average = round(sum / #reviews.recent, 2), count = reviews.count or #reviews.recent }
+end
+
+function ShopState.PaperworkAvailable(): boolean
+	local data = ShopState.data
+	if not data or ShopState.phase == "Faillite" then
+		return false
+	end
+	return ShopState.DayInMonth(data.day) >= (GameConfig :: any).Paperwork.AvailableFromDayInMonth
+end
+
+function ShopState.PaperworkDone(): boolean
+	local data = ShopState.data
+	local pw = data and (data :: any).paperwork
+	return type(pw) == "table" and pw.monthDone == ShopState.MonthNumber((data :: Data).day)
+end
+
+local function cateringEntry(o: any, withStatus: boolean): { [string]: any }
+	local items = {}
+	for id, qty in o.items or {} do
+		items[id] = qty
+	end
+	local e: { [string]: any } = {
+		id = o.id,
+		name = o.name,
+		items = items,
+		price = o.price,
+		deadlineDay = o.deadlineDay,
+		deadlineMinute = o.deadlineMinute,
+	}
+	if withStatus then
+		e.status = o.status
+	end
+	return e
+end
+
+function ShopState.CateringView(): { offers: { any }, active: { any } }
+	local data = ShopState.data
+	local c = data and (data :: any).catering
+	local view = { offers = {}, active = {} }
+	if type(c) == "table" then
+		for _, o in c.offers or {} do
+			table.insert(view.offers, cateringEntry(o, false))
+		end
+		for _, o in c.active or {} do
+			table.insert(view.active, cateringEntry(o, true))
+		end
+	end
+	return view
 end
 
 -- Envois ------------------------------------------------------------------------------

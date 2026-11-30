@@ -85,7 +85,98 @@ local GameConfig = {
 			refill = 8, -- remplir la vitrine d'un produit depuis la réserve
 			store = 14, -- ranger la livraison du matin en chambre froide
 			cook = 0, -- la durée vient de la recette (prep + cuisson)
+			clean = 12, -- V1.5 : nettoyer la boutique (+Cleanliness.CleanAmount)
+			catering = 0, -- V1.5 : durée = Catering.PrepSeconds
 		},
+	},
+
+	-- V1.5 (Lot B) : profils de clients. weight = probabilité relative ; patience et pourboire multipliés.
+	CustomerTypes = {
+		normal = { weight = 6, patience = 1.0, tip = 1.0, label = "" },
+		presse = { weight = 2, patience = 0.6, tip = 0.8, label = "Pressé" },
+		bavard = { weight = 2, patience = 1.5, tip = 1.5, label = "Bavard" },
+	},
+	-- Habitués : prénom fixe et produit préféré (toujours une ligne de ce produit s'il est en vitrine).
+	-- Prénoms provisoires, à valider/modifier par l'utilisateur.
+	Regulars = {
+		Chance = 0.2, -- probabilité qu'un nouveau client soit un habitué (s'il n'est pas déjà venu aujourd'hui)
+		List = {
+			{ id = "regular_1", name = "Mme Rossi", favorite = "jambon_parme" },
+			{ id = "regular_2", name = "M. Bernard", favorite = "parmesan" },
+			{ id = "regular_3", name = "Lucie", favorite = "tiramisu" },
+			{ id = "regular_4", name = "M. Moretti", favorite = "vin" },
+			{ id = "regular_5", name = "Sophie", favorite = "lasagnes" },
+		},
+		TipBonus = 1.3,
+	},
+	-- Note sur 5 étoiles calculée à la fin de chaque client servi (satisfaction 0..1 -> 1..5 étoiles).
+	Reviews = {
+		StarThresholds = { 0.2, 0.4, 0.6, 0.8 }, -- au-dessus de chaque seuil : +1 étoile (1 à 5)
+		ReputationPerStar = { [1] = -2, [2] = -1, [3] = 0, [4] = 0.8, [5] = 1.5 }, -- remplace HappyGain/NeutralGain/BadServiceLoss
+		RecentCount = 20, -- moyenne affichée sur les N derniers avis
+	},
+
+	-- V1.5 : propreté de la boutique (0..100).
+	Cleanliness = {
+		Start = 100,
+		PerCustomer = 2.5, -- perte par client servi
+		PerSlice = 1, -- perte par découpe à la trancheuse
+		CleanAmount = 45, -- gain d'une mission « nettoyer »
+		NightReset = 10, -- gain automatique chaque nuit (ménage de fermeture rapide)
+		DirtyThreshold = 50, -- en dessous : taches visibles, réputation gagnée réduite de moitié
+		VeryDirtyThreshold = 25, -- en dessous : -1 étoile sur chaque avis
+	},
+
+	-- V1.5 : inspection sanitaire surprise (environ une fois par mois).
+	Inspection = {
+		ChancePerOpenDay = 0.12, -- tirée à l'ouverture de chaque journée, au plus une fois par mois
+		MinCleanliness = 60,
+		FinePerFault = 120,
+		BonusReputation = 4, -- aucune faute
+		FaultReputation = 3, -- par faute
+		-- Fautes : propreté < MinCleanliness ; cartons non rangés (chaîne du froid) ; produit en vitrine périmant ce soir.
+	},
+
+	-- V1.5 : papiers mensuels (mini-jeu de déclaration sur la tablette).
+	Paperwork = {
+		AvailableFromDayInMonth = 8, -- disponible à partir du 8e jour du mois
+		Questions = 3,
+		LateFine = 150, -- pas faits à la fin du mois
+		ErrorFine = 40, -- par mauvaise réponse
+	},
+
+	-- V1.5 : commandes traiteur (onglet « Traiteur » de la tablette).
+	Catering = {
+		OfferChancePerDay = 0.6, -- chance qu'une nouvelle offre arrive le matin
+		MaxOffers = 2, -- offres en attente de réponse
+		MaxActive = 2, -- commandes acceptées en cours
+		PriceFactor = 1.6, -- prix = somme des prix de vente par défaut × facteur
+		DeadlineDays = { 1, 2 }, -- livraison 1 ou 2 jours après l'offre
+		DeadlineHours = { 12 * 60, 18 * 60 }, -- heure limite (minutes)
+		PrepSeconds = 25, -- mission employé « traiteur » (divisée par la vitesse)
+		FailReputation = 6,
+		Templates = {
+			{ name = "Plateau apéritif (10 pers.)", items = { salami = 0.4, coppa = 0.3, pecorino = 0.3, olives_provencales = 0.3 } },
+			{ name = "Plateau charcuterie (20 pers.)", items = { jambon_parme = 0.6, coppa = 0.5, mortadelle = 0.5, speck = 0.4 } },
+			{ name = "Buffet italien (15 pers.)", items = { lasagnes = 12, mozzarella = 8, parmesan = 0.4 } },
+			{ name = "Desserts (12 pers.)", items = { tiramisu = 12, panettone = 2 } },
+		},
+	},
+
+	-- V1.5 : améliorations achetées une fois (onglet « Boutique » de la tablette). Effets à valider par l'utilisateur.
+	Upgrades = {
+		{ id = "trancheuse_rapide", name = "Trancheuse rapide", price = 600, desc = "Découpe plus facile : zone parfaite +50 %." },
+		{ id = "balance_2", name = "Balance de précision", price = 400, desc = "Pesée plus facile : tolérance doublée, aiguille plus lente." },
+		{ id = "vitrine_agrandie", name = "Vitrine agrandie", price = 800, desc = "Capacité de la vitrine +50 %." },
+		{ id = "decoration", name = "Décoration", price = 300, desc = "+5 réputation, et +20 % de réputation gagnée." },
+		{ id = "machine_cafe", name = "Machine à café", price = 500, desc = "Les clients patientent 30 % plus longtemps et laissent +20 % de pourboire." },
+	},
+	UpgradeEffects = {
+		trancheuse_rapide = { sliceTargetWidth = 1.5 },
+		balance_2 = { scaleTolerance = 2, scaleSpeed = 0.8 },
+		vitrine_agrandie = { displayCapacity = 1.5 },
+		decoration = { reputationNow = 5, reputationGain = 1.2 },
+		machine_cafe = { patience = 1.3, tip = 1.2 },
 	},
 
 	MiniGames = {

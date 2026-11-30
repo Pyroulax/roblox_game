@@ -14,6 +14,8 @@ local GameConfig = require(Shared.Config.GameConfig)
 local Products = require(Shared.Config.Products)
 local ShopState = require(script.Parent.ShopState)
 local StockService = require(script.Parent.StockService)
+local CleanlinessService = require(script.Parent.CleanlinessService)
+local CateringService = require(script.Parent.CateringService)
 
 local CFG = GameConfig.Employees
 
@@ -26,6 +28,8 @@ local COLD_LOOK = Vector3.new(32.5, 3, -33.4)
 local CARTONS_STAND = Vector3.new(28.6, FLOOR_Y, -32.4)
 local CARTONS_LOOK = Vector3.new(30, 1, -33)
 local KITCHEN_FALLBACK = Vector3.new(16.6, FLOOR_Y, -35.6)
+-- V1.5 : centre de la boutique côté personnel (l'allée clients n'est pas atteignable : tonneau fermé, Pathfinding NoPath)
+local CLEAN_POINT = Vector3.new(29.0, FLOOR_Y, -26.0)
 local OVEN_FALLBACK = Vector3.new(41.95, FLOOR_Y, -26.9)
 
 local COLLISION_GROUP = "Clients" -- même groupe que les clients (ils ne se bloquent pas entre eux)
@@ -50,12 +54,13 @@ local COOK_DONE: { [string]: (string, number) -> string } = {
 	end,
 }
 
-export type Mission = { type: string, productId: string?, recipe: string?, label: string }
+export type Mission = { type: string, productId: string?, recipe: string?, orderId: number?, label: string }
 
 type Job = {
 	kind: "mission" | "return",
 	cancelled: boolean,
 	refund: { id: string, qty: number, expiresDay: number }?,
+	cateringId: number?, -- V1.5 : commande traiteur en préparation (remise « à faire » si interruption)
 }
 
 type Employee = {
@@ -121,6 +126,11 @@ local function missionLabel(m: Mission): string
 	elseif m.type == "cook" then
 		local p = m.recipe and Products.Get(m.recipe)
 		return "Cuisiner : " .. (if p then p.name else "?")
+	elseif m.type == "clean" then
+		return "Nettoyer la boutique"
+	elseif m.type == "catering" then
+		local o = CateringService.Get(m.orderId)
+		return "Traiteur : " .. (if o then o.name else "?")
 	end
 	return m.type
 end
@@ -464,6 +474,10 @@ local function canStart(m: Mission): (boolean, string?)
 			return false, "Pas de kit en réserve (" .. (if ing then ing.name else recipe.ingredient) .. ")."
 		end
 		return true, nil
+	elseif m.type == "clean" then
+		return true, nil
+	elseif m.type == "catering" then
+		return CateringService.CanPrepare(m.orderId)
 	end
 	return false, "Mission inconnue."
 end
@@ -556,6 +570,38 @@ local function perform(e: Employee, job: Job, m: Mission): (boolean, string?)
 		local p = Products.Get(recipeId)
 		return true, if text then text(e.name, recipe.portions)
 			else e.name .. " a préparé " .. recipe.portions .. " × " .. (if p then p.name else recipeId)
+	elseif m.type == "clean" then
+		-- V1.5 §3 : centre de la boutique, durée Missions.clean, +CleanAmount
+		if not walkTo(e, job, CLEAN_POINT) then
+			return false, nil
+		end
+		if not work(e, job, (CFG.Missions :: any).clean / speed, 0, 1) then
+			return false, nil
+		end
+		CleanlinessService.Add((GameConfig :: any).Cleanliness.CleanAmount)
+		return true, e.name .. " a nettoyé la boutique (propreté " .. math.floor(CleanlinessService.Get() + 0.5) .. " %)"
+	elseif m.type == "catering" then
+		-- V1.5 §6 (option a) : vérifié au démarrage, articles retirés de la réserve à la FIN
+		local orderId = m.orderId :: number
+		CateringService.BeginPrepare(orderId)
+		job.cateringId = orderId
+		local st = (GameConfig.Stations :: any).Preparation
+		local spot = if st then Vector3.new(st.stand.X, FLOOR_Y, st.stand.Z) else COLD_DOOR
+		if not walkTo(e, job, spot) then
+			return false, nil
+		end
+		if st then
+			face(e, st.look)
+		end
+		if not work(e, job, (GameConfig :: any).Catering.PrepSeconds / speed, 0, 1) then
+			return false, nil
+		end
+		job.cateringId = nil
+		local ok, text = CateringService.FinishPrepare(orderId)
+		if not ok then
+			return false, e.name .. " : " .. text
+		end
+		return true, e.name .. " a préparé la commande traiteur : " .. text
 	end
 	return false, nil
 end
@@ -563,6 +609,11 @@ end
 local processNext: (Employee) -> ()
 
 local function finishJob(e: Employee, job: Job)
+	if job.cateringId then
+		local id = job.cateringId
+		job.cateringId = nil
+		CateringService.AbortPrepare(id)
+	end
 	if job.refund then
 		local r = job.refund
 		job.refund = nil
@@ -822,6 +873,25 @@ function EmployeeService.AssignMission(player: Player, employeeId: any, mission:
 			return false, "Recette inconnue."
 		end
 		m = { type = "cook", productId = nil, recipe = r, label = "" }
+	elseif mission.type == "clean" then
+		m = { type = "clean", productId = nil, recipe = nil, label = "" }
+	elseif mission.type == "catering" then
+		local id = mission.orderId
+		if type(id) ~= "number" or not CateringService.Get(id) then
+			return false, "Commande traiteur introuvable."
+		end
+		-- une même commande ne peut être confiée qu'une fois
+		for _, other in employees do
+			if other.current and other.current.orderId == id then
+				return false, "Cette commande est déjà en préparation."
+			end
+			for _, q in other.queue do
+				if q.orderId == id then
+					return false, "Cette commande est déjà confiée à " .. other.name .. "."
+				end
+			end
+		end
+		m = { type = "catering", productId = nil, recipe = nil, orderId = id, label = "" }
 	else
 		return false, "Mission inconnue."
 	end
@@ -877,7 +947,7 @@ end
 -- Snapshot (spec §6) ------------------------------------------------------------------------
 
 local function missionView(m: Mission): { [string]: any }
-	return { type = m.type, productId = m.productId, recipe = m.recipe, label = m.label }
+	return { type = m.type, productId = m.productId, recipe = m.recipe, orderId = m.orderId, label = m.label }
 end
 
 function EmployeeService.Snapshot(): { any }

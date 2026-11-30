@@ -54,6 +54,14 @@ local function triangle(cycles: number): number
 end
 
 -- Précision : 1 dans la zone parfaite centrale, puis décroît linéairement jusqu'à 0 au bord.
+-- Nombre strictement positif du payload, sinon valeur par défaut.
+local function posNum(v: any, default: number): number
+	if type(v) == "number" and v == v and v > 0 then
+		return v
+	end
+	return default
+end
+
 local function slicePrecision(pos: number, targetWidth: number): number
 	local half = math.clamp(targetWidth / 2, 0, 0.49)
 	local d = math.abs(pos - 0.5)
@@ -158,6 +166,10 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 	local stageContent: Instance? = nil
 	local position = 0 -- position du curseur / de l'aiguille, 0..1
 	local maxWeight = 0
+	-- Paramètres effectifs du mini-jeu en cours : MiniGameStart.targetWidth / tolerance / speed (V1.5, améliorations),
+	-- sinon GameConfig.MiniGames.
+	local targetWidth = cfg.SliceTargetWidth
+	local tolerance = cfg.ScaleTolerance
 	local picker = Picker.new()
 	local menuConn: RBXScriptConnection? = nil
 
@@ -226,7 +238,7 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			return
 		end
 		if cur.kind == "slice" then
-			local precision = slicePrecision(position, cfg.SliceTargetWidth)
+			local precision = slicePrecision(position, targetWidth)
 			finish(math.floor(precision * 1000 + 0.5) / 1000)
 		elseif cur.kind == "weigh" then
 			finish(math.floor(position * maxWeight + 0.5))
@@ -340,7 +352,7 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			Name = "Target",
 			AnchorPoint = Vector2.new(0.5, 0),
 			Position = UDim2.fromScale(0.5, 0),
-			Size = UDim2.fromScale(cfg.SliceTargetWidth, 1),
+			Size = UDim2.fromScale(targetWidth, 1),
 			BackgroundColor3 = C.Anis,
 			Parent = bar,
 		})
@@ -397,7 +409,7 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 		end
 		-- Zone de tolérance autour de la cible
 		local targetFraction = if maxWeight > 0 then targetQty / maxWeight else 0.5
-		local tol = cfg.ScaleTolerance
+		local tol = tolerance
 		local lo, hi = targetFraction * (1 - tol), targetFraction * (1 + tol)
 		local steps = 8
 		for i = 0, steps do
@@ -587,6 +599,8 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 		close()
 
 		local cur: Session = { token = payload.token, kind = kind, payload = payload, finished = false }
+		targetWidth = math.clamp(posNum(payload.targetWidth, cfg.SliceTargetWidth), 0.02, 0.9)
+		tolerance = math.clamp(posNum(payload.tolerance, cfg.ScaleTolerance), 0, 0.9)
 		session = cur
 		position = 0
 		feedback.Visible = false
@@ -658,7 +672,7 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			primaryBtn.Text = "Arrêter" .. stopHint
 			local content, setter = buildSlice()
 			stageContent, setPosition = content, setter
-			speed = cfg.SliceCursorSpeed
+			speed = posNum(payload.speed, cfg.SliceCursorSpeed)
 		elseif kind == "weigh" then
 			local unit = if type(payload.unit) == "string" then payload.unit else "kg"
 			maxWeight = cfg.ScaleMaxFactor * Theme.num(payload.targetQty, 0)
@@ -667,7 +681,7 @@ function MiniGames.new(gui: ScreenGui, ctx: Theme.Ctx): MiniGames
 			primaryBtn.Text = "Arrêter" .. stopHint
 			local content, setter = buildWeigh(payload)
 			stageContent, setPosition = content, setter
-			speed = cfg.ScaleSpeed
+			speed = posNum(payload.speed, cfg.ScaleSpeed)
 		else
 			title.Text = "Terminal de paiement"
 			instruction.Text = "Valide le paiement sur le TPE."

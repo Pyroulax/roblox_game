@@ -14,6 +14,10 @@ local StockService = require(script.Parent.StockService)
 local EconomyService = require(script.Parent.EconomyService)
 local CustomerService = require(script.Parent.CustomerService)
 local OrderService = require(script.Parent.OrderService)
+local CleanlinessService = require(script.Parent.CleanlinessService)
+local InspectionService = require(script.Parent.InspectionService)
+local CateringService = require(script.Parent.CateringService)
+local PaperworkService = require(script.Parent.PaperworkService)
 
 local T = GameConfig.Time
 local TICK = 0.25 -- s : boucle légère de l'horloge
@@ -107,7 +111,7 @@ end
 -- Fin d'un jour calendaire : fin de mois éventuelle. Retourne true en cas de faillite.
 local function closeCalendarDay(day: number): boolean
 	if ShopState.DayInMonth(day) == T.DaysPerMonth then
-		return EconomyService.EndMonth()
+		return EconomyService.EndMonth(PaperworkService.LateFineFor(day)) -- V1.5 §5 : papiers en retard
 	end
 	return false
 end
@@ -155,6 +159,7 @@ function TimeService.StartDay(player: Player): (boolean, string)
 		ShopState.clock = first[1]
 		secondAccumulator = 0
 		ShopState.SetPhase("Ouvert")
+		InspectionService.OnDayOpened() -- V1.5 §4 : inspection éventuelle aujourd'hui
 		return true, "La boutique est ouverte ! (" .. Format.Clock(first[1]) .. ")"
 	elseif ShopState.phase == "Pause" then
 		local nextRange = ranges[ShopState.session + 1]
@@ -196,6 +201,9 @@ function TimeService.NextDay(player: Player): (boolean, string)
 		return true, "Faillite : l'argent est passé sous zéro."
 	end
 
+	-- V1.5 : ménage de nuit, offres traiteur du matin
+	CleanlinessService.NightReset()
+	CateringService.OnNewDay()
 	ShopState.session = 0
 	ShopState.clock = ShopState.FirstOpenMinute(data.day)
 	ShopState.SetPhase("Preparation")

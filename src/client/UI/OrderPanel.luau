@@ -9,6 +9,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Format = require(Shared:WaitForChild("Format") :: ModuleScript)
 local Products = require(Shared:WaitForChild("Config"):WaitForChild("Products") :: ModuleScript)
+local GameConfig = require(Shared:WaitForChild("Config"):WaitForChild("GameConfig") :: ModuleScript)
 
 local Theme = require(script.Parent.Theme)
 local C = Theme.Colors
@@ -25,6 +26,22 @@ local function patienceColor(p: number): Color3
 		return C.Warning:Lerp(C.Anis, (p - 0.5) / 0.5)
 	end
 	return C.Danger:Lerp(C.Warning, p / 0.5)
+end
+
+-- Étiquette du type de client (V1.5) : habitué, ou label de GameConfig.CustomerTypes (vide pour « normal »).
+local function customerTag(customerType: any): string
+	if type(customerType) ~= "string" or customerType == "" or customerType == "normal" then
+		return ""
+	end
+	if customerType == "regular" or customerType == "habitue" then
+		return "Habitué"
+	end
+	local types = (GameConfig :: any).CustomerTypes
+	local t = if type(types) == "table" then types[customerType] else nil
+	if type(t) == "table" and type(t.label) == "string" then
+		return t.label
+	end
+	return customerType -- déjà un libellé (ex. « Pressé »)
 end
 
 -- Texte de l'étape globale de la commande (OrderUpdated.stage, spec V1.3 §2).
@@ -129,6 +146,7 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 		Name = "Customer",
 		FontFace = Theme.Font.Bold,
 		TextSize = 18,
+		RichText = true,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Size = UDim2.new(1, 0, 0, 22),
 		LayoutOrder = 1,
@@ -327,8 +345,13 @@ function OrderPanel.new(gui: ScreenGui): OrderPanel
 			return
 		end
 		root.Visible = true
-		local customer = if type(order.customerName) == "string" then order.customerName else "Client"
-		title.Text = "Commande de " .. customer
+		local customer = if type(order.customerName) == "string" and order.customerName ~= "" then order.customerName else "Client"
+		-- V1.5 : habitué (nom) ou type de client (« Pressé », « Bavard ») en étiquette colorée.
+		local tag = customerTag(order.customerType)
+		if tag == customer then
+			tag = ""
+		end
+		title.Text = "Commande de " .. customer .. (if tag ~= "" then string.format('  <font color="%s" size="15">· %s</font>', Theme.hex(C.Anis), tag) else "")
 		local stage = if type(order.stage) == "string" then order.stage else nil
 		if stage == "ReadyToPay" or order.status == "ReadyToPay" then
 			status.Text = STAGE_TEXT.ReadyToPay

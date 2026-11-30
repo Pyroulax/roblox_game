@@ -15,12 +15,13 @@ export type Reports = {
 	pushDay: (data: any) -> (),
 	pushMonth: (data: any) -> (),
 	pushGameOver: (data: any) -> (),
+	pushInspection: (data: any) -> (),
 	openDay: () -> (),
 	onState: (s: Theme.Snapshot) -> (),
 	isOpen: () -> boolean,
 }
 
-type Entry = { kind: "day" | "month" | "gameover", data: { [string]: any } }
+type Entry = { kind: "day" | "month" | "gameover" | "inspection", data: { [string]: any } }
 
 local Reports = {}
 
@@ -164,10 +165,41 @@ function Reports.new(gui: ScreenGui, ctx: Theme.Ctx): Reports
 			addRow("Salaires", Format.Money(Theme.num(d.salaries, 0)))
 			addRow("Loyer", Format.Money(Theme.num(d.rent, 0)))
 			addRow("Facture fournisseurs", Format.Money(Theme.num(d.supplierBill, 0)))
+			-- V1.5 : amendes éventuelles (inspection, papiers en retard ou faux)
+			local inspectionFines = Theme.num(d.inspectionFines, 0)
+			if inspectionFines > 0 then
+				addRow("Amendes d'inspection", Format.Money(inspectionFines), C.Danger)
+			end
+			local paperFine = Theme.num(d.paperworkFine, 0) + Theme.num(d.paperworkLateFine, 0) + Theme.num(d.lateFine, 0)
+			if paperFine > 0 then
+				addRow("Amende papiers", Format.Money(paperFine), C.Danger)
+			end
 			addRow("Total payé", Format.Money(Theme.num(d.totalPaid, 0)), C.Warning, true)
 			local money = Theme.num(d.money, 0)
 			addRow("Solde", Format.Money(money), moneyColor(money), true)
 			primaryBtn.Text = "Continuer"
+			secondaryBtn.Visible = false
+		elseif entry.kind == "inspection" then
+			-- V1.5 : rapport d'inspection sanitaire { faults = {string}, fine, reputation }
+			local faults = if type(d.faults) == "table" then d.faults else {}
+			local fine = Theme.num(d.fine, 0)
+			local rep = Theme.num(d.reputation, 0)
+			title.Text = "Inspection sanitaire"
+			if #faults == 0 then
+				subtitle.Text = "Aucune faute constatée : bravo, la boutique est impeccable !"
+			else
+				subtitle.Text = string.format("%d faute%s constatée%s.", #faults, if #faults > 1 then "s" else "", if #faults > 1 then "s" else "")
+				local lines = {}
+				for _, f in faults do
+					table.insert(lines, "• " .. tostring(f))
+				end
+				note.Visible = true
+				note.Text = table.concat(lines, "\n") -- texte long : il passe à la ligne
+			end
+			addRow("Amende", Format.Money(fine), if fine > 0 then C.Danger else C.Anis, true)
+			local repText = (Theme.dec1(rep):gsub(",0$", ""))
+			addRow("Réputation", (if rep > 0 then "+" else "") .. repText, if rep < 0 then C.Danger else C.Anis, true)
+			primaryBtn.Text = "Compris"
 			secondaryBtn.Visible = false
 		else
 			title.Text = "Faillite"
@@ -265,6 +297,9 @@ function Reports.new(gui: ScreenGui, ctx: Theme.Ctx): Reports
 		end,
 		pushGameOver = function(data: any)
 			push({ kind = "gameover", data = asTable(data) })
+		end,
+		pushInspection = function(data: any)
+			push({ kind = "inspection", data = asTable(data) })
 		end,
 		-- Rouvre le bilan du jour (bouton du HUD en phase Bilan) ; à défaut, le reconstruit depuis l'état.
 		openDay = function()
